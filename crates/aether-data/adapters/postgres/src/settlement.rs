@@ -132,6 +132,10 @@ DO UPDATE SET
   updated_at = NOW()
 "#;
 
+// Free-tier providers settle with `actual_total_cost_usd = 0`, so their quota
+// usage is measured at the base price (`$5`) instead of the upstream cost (`$4`).
+// Without this, a free-tier provider with a `monthly_quota_usd` limit never
+// accumulates usage and its quota cap never takes effect.
 const ENQUEUE_PROVIDER_MONTHLY_USAGE_DELTA_SQL: &str = r#"
 INSERT INTO usage_counter_deltas (
   id,
@@ -139,13 +143,23 @@ INSERT INTO usage_counter_deltas (
   kind,
   target_id,
   total_cost_usd_delta
-) VALUES (
+)
+SELECT
   $1,
   $2,
   'provider_monthly',
   $3,
-  $4
-)
+  quota_delta.amount
+FROM (
+  SELECT CASE
+    WHEN EXISTS (
+      SELECT 1 FROM providers
+      WHERE id = $3 AND billing_type = 'free_tier'
+    ) THEN $5::double precision
+    ELSE $4::double precision
+  END AS amount
+) AS quota_delta
+WHERE quota_delta.amount <> 0
 "#;
 
 #[derive(Debug, Clone)]
@@ -428,17 +442,21 @@ async fn enqueue_provider_monthly_usage_delta<'e, E>(
     executor: E,
     request_id: &str,
     provider_id: &str,
-    total_cost_usd_delta: f64,
+    actual_total_cost_usd: f64,
+    total_cost_usd: f64,
 ) -> Result<(), DataLayerError>
 where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
 {
     let request_id = request_id.trim();
     let provider_id = provider_id.trim();
-    if request_id.is_empty() || provider_id.is_empty() || total_cost_usd_delta == 0.0 {
+    if request_id.is_empty()
+        || provider_id.is_empty()
+        || (actual_total_cost_usd == 0.0 && total_cost_usd == 0.0)
+    {
         return Ok(());
     }
-    if !total_cost_usd_delta.is_finite() {
+    if !actual_total_cost_usd.is_finite() || !total_cost_usd.is_finite() {
         return Err(DataLayerError::UnexpectedValue(format!(
             "provider monthly usage delta is not finite for {provider_id}"
         )));
@@ -448,7 +466,8 @@ where
         .bind(uuid::Uuid::new_v4().to_string())
         .bind(request_id)
         .bind(provider_id)
-        .bind(total_cost_usd_delta)
+        .bind(actual_total_cost_usd)
+        .bind(total_cost_usd)
         .execute(executor)
         .await
         .map_postgres_err()?;
@@ -1418,6 +1437,7 @@ WHERE id = $1
                                 &input.request_id,
                                 provider_id,
                                 input.actual_total_cost_usd,
+                                input.total_cost_usd,
                             )
                             .await?;
                         }
@@ -1493,6 +1513,7 @@ mod tests {
             "user_preferences",
             "usage_request_admissions",
             "usage_cost_reservations",
+            "providers",
         ] {
             sqlx::query(&format!(
                 "CREATE TABLE {table} (LIKE public.{table} INCLUDING ALL)"
@@ -1502,6 +1523,60 @@ mod tests {
             .expect("isolated settlement table should be created");
         }
         (pool, schema)
+    }
+
+    #[tokio::test]
+    #[ignore = "requires AETHER_TEST_DATABASE_URL and PostgreSQL migrations"]
+    async fn live_free_tier_provider_monthly_usage_uses_base_price() {
+        let (pool, schema) = isolated_settlement_test_pool().await;
+        let result = std::panic::AssertUnwindSafe(async {
+            sqlx::query(
+                "CREATE TABLE usage_counter_deltas (LIKE public.usage_counter_deltas INCLUDING ALL)",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO providers (id, name, billing_type, monthly_quota_usd) VALUES \
+                 ('free', 'free', 'free_tier', 400), \
+                 ('monthly', 'monthly', 'monthly_quota', 400)",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+
+            super::enqueue_provider_monthly_usage_delta(&pool, "r-free", "free", 0.0, 1.25)
+                .await
+                .unwrap();
+            super::enqueue_provider_monthly_usage_delta(&pool, "r-monthly", "monthly", 0.5, 1.0)
+                .await
+                .unwrap();
+            super::enqueue_provider_monthly_usage_delta(&pool, "r-zero", "monthly", 0.0, 1.0)
+                .await
+                .unwrap();
+
+            let rows: Vec<(String, f64)> = sqlx::query_as(
+                "SELECT target_id, total_cost_usd_delta FROM usage_counter_deltas \
+                 WHERE kind = 'provider_monthly' ORDER BY target_id",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                rows,
+                vec![("free".to_string(), 1.25), ("monthly".to_string(), 0.5)]
+            );
+        })
+        .catch_unwind()
+        .await;
+        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+            .execute(&pool)
+            .await
+            .expect("isolated settlement schema should be removed");
+        pool.close().await;
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
     }
 
     #[tokio::test]
@@ -1882,6 +1957,15 @@ mod tests {
         assert!(super::ENQUEUE_PROVIDER_MONTHLY_USAGE_DELTA_SQL.contains("usage_counter_deltas"));
         assert!(super::ENQUEUE_PROVIDER_MONTHLY_USAGE_DELTA_SQL.contains("'provider_monthly'"));
         assert!(!source.contains("UPDATE providers\nSET\n  monthly_used_usd"));
+    }
+
+    #[test]
+    fn provider_monthly_usage_delta_counts_free_tier_at_base_price() {
+        let sql = super::ENQUEUE_PROVIDER_MONTHLY_USAGE_DELTA_SQL;
+        assert!(sql.contains("billing_type = 'free_tier'"));
+        assert!(sql.contains("THEN $5::double precision"));
+        assert!(sql.contains("ELSE $4::double precision"));
+        assert!(sql.contains("WHERE quota_delta.amount <> 0"));
     }
 
     #[test]
