@@ -657,7 +657,7 @@ async function handleResetProviderQuota() {
   const usedText = (currentProvider.monthly_used_usd ?? 0).toFixed(2)
   const confirmed = await confirm({
     title: t('providers.billing.resetQuotaConfirmTitle'),
-    description: t('providers.billing.resetQuotaConfirmDescription', {
+    message: t('providers.billing.resetQuotaConfirmDescription', {
       name: currentProvider.name,
       used: usedText,
     }),
