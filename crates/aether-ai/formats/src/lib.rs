@@ -8,6 +8,7 @@ pub mod formats;
 pub mod protocol;
 pub mod provider_compat;
 
+pub use aether_api_metadata::openai_persistent_reasoning;
 pub use codex_profile::{
     codex_client_originator, codex_client_profile, codex_client_user_agent, codex_client_version,
     set_codex_cli_version, set_codex_client_profile, CodexClientKind, CodexClientProfile,

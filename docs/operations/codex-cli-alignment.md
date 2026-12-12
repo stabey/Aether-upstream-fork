@@ -2,7 +2,11 @@
 
 运行时版本刷新、每节点缓存同步及固定版本配置见[统一客户端画像](provider-client-profiles.md)。
 独立的 `/codex/models` 官方完整快照入口及不限定请求版本的客户端配置见[Codex 官方模型目录](codex-model-catalog.md)。下文的能力快照与动态上游目录仍按原协议处理。
-本次对齐以官方 `openai/codex` 稳定标签 `rust-v0.159.3` 为可发布版本依据，同时核查最新 `main` 的协议实现。稳定标签提交为 `01fc69f4026735edfdf6789820549727a4867b11`，核查的 main 提交为 `444da310e108da16aaeb18fd790b0ac464f08aca`。
+当前默认客户端版本为 `0.177.1`。GPT-6.3 Astra 的目录来源、Persistent、Ultra 与 Ultrafast 的处理见[模型目录说明](codex-model-catalog.md#推理和速度)。当客户端显式发送 `ultra` 时，网关只对发往 Codex 的请求做转换，且要求模型卡声明该档位并给出有效的 `multi_agent_reasoning_effort`。
+
+## 0.159.3 历史对齐与验证
+
+以下记录以官方 `openai/codex` 稳定标签 `rust-v0.159.3` 为依据。稳定标签提交为 `01fc69f4026735edfdf6789820549727a4867b11`，当时核查的 main 提交为 `444da310e108da16aaeb18fd790b0ac464f08aca`。
 
 网关承接的是客户端与上游之间的协议，不复制 CLI 的本地工具执行、终端界面或个人账户状态。
 

@@ -322,6 +322,9 @@ fn normalize_model_directive_suffix(suffix: &str) -> Option<String> {
     if suffix.is_empty() {
         return None;
     }
+    if suffix.eq_ignore_ascii_case("persistent") {
+        return Some("persistent".to_string());
+    }
     ReasoningEffort::parse(suffix)
         .map(|effort| effort.as_str().to_string())
         .or_else(|| ServiceTier::parse(suffix).map(|tier| tier.as_directive_suffix().to_string()))
@@ -736,6 +739,41 @@ mod tests {
                 Some(vec![effort.to_string()])
             );
         }
+    }
+
+    #[test]
+    fn ultrafast_and_persistent_directives_are_distinct_and_respect_model_mapping() {
+        let policy = ModelDirectivePolicySnapshot::from_config_values(Some(&json!(true)), None);
+        let fast = policy.resolve_reasoning("openai:responses", Some("gpt-6.2-sol-max-ultrafast"));
+        assert_eq!(fast.base_model(), Some("gpt-6.2-sol"));
+        assert_eq!(
+            fast.mapping_patch_for_mapped_model("gpt-6.2-sol"),
+            Ok(Some(json!({
+                "service_tier": "ultrafast","reasoning": {"effort":"max"}
+            })))
+        );
+        assert_eq!(
+            fast.mapping_patch_for_mapped_model("gpt-6.3-astra"),
+            Err("model_directive_target_unsupported")
+        );
+        let persistent =
+            policy.resolve_reasoning("openai:responses", Some("gpt-6.3-astra-persistent"));
+        assert_eq!(
+            persistent.mapping_patch_for_mapped_model("gpt-6.3-astra"),
+            Ok(Some(json!({
+                "reasoning": {"effort":"persistent"}
+            })))
+        );
+        assert_eq!(
+            persistent.mapping_patch_for_mapped_model("gpt-6.2-astra"),
+            Err("model_directive_target_unsupported")
+        );
+        assert!(!policy
+            .resolve_reasoning("openai:chat", Some("gpt-6.3-astra-persistent"))
+            .enabled());
+        assert!(!policy
+            .resolve_reasoning("openai:search", Some("gpt-6.2-sol-ultrafast"))
+            .enabled());
     }
 
     #[test]

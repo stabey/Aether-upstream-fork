@@ -10,10 +10,18 @@ import {
   modelMappingOperationsFromScopeValue,
   modelMappingRequestScopeOptions,
   modelMappingRequestScopeValue,
+  modelMappingThinkingEffortOptions,
   normalizeModelMappingOperations,
 } from '../modelMappingScope'
 
 describe('model mapping request scope', () => {
+  it('offers Codex reasoning presets separately from service tiers', () => {
+    const values = modelMappingThinkingEffortOptions().map(option => option.value)
+    expect(values).toContain('persistent')
+    expect(values).toContain('ultra')
+    expect(values).not.toContain('ultrafast')
+  })
+
   it('represents an omitted operation filter as all requests', () => {
     expect(modelMappingRequestScopeValue(undefined)).toBe(ALL_REQUESTS_SCOPE_VALUE)
     expect(modelMappingOperationsFromScopeValue(ALL_REQUESTS_SCOPE_VALUE)).toBeUndefined()

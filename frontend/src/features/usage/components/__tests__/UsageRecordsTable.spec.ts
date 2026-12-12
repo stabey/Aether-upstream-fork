@@ -714,7 +714,20 @@ describe('UsageRecordsTable', () => {
     },
   )
 
-  it.each(['ultrafast', 'flex', 'future-tier', ' UltraFast '])(
+  it.each(['ultrafast', ' UltraFast '])('shows %s separately from Fast and Ultra reasoning', (tier) => {
+    const root = mountUsageRecordsTable([buildRecord({
+      service_tier: tier,
+      actual_service_tier: 'priority',
+      reasoning_effort: 'ultra',
+    })])
+    const badge = root.querySelector<HTMLElement>('[data-usage-model-badge="service-tier"]')
+    expect(badge?.textContent?.trim()).toBe('Ultrafast')
+    expect(badge?.title).toBe('上游请求档位：Ultrafast\n计费档位：Ultrafast')
+    expect(root.querySelector('[data-usage-model-badge="fast"]')).toBeNull()
+    expect(root.querySelector('[data-usage-model-badge="reasoning"]')?.textContent).toContain('ultra')
+  })
+
+  it.each(['flex', 'future-tier'])(
     'shows the final provider request tier %s without a fixed badge allowlist',
     (requested) => {
       const root = mountUsageRecordsTable([buildRecord({

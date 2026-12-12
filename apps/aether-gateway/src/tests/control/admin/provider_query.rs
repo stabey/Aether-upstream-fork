@@ -1049,6 +1049,10 @@ async fn gateway_handles_admin_provider_query_models_falls_back_to_codex_preset_
             "gpt-6-luna",
             "gpt-6-sol",
             "gpt-6.1-sol",
+            "gpt-6.1-terra",
+            "gpt-6.2-astra",
+            "gpt-6.2-sol",
+            "gpt-6.3-astra",
             "gpt-daybreak-blue-latest",
             "gpt-daybreak-red-latest",
         ]

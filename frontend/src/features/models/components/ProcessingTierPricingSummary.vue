@@ -214,6 +214,7 @@ import type {
   TieredPricingConfig,
 } from '@/api/endpoints/types'
 import { comparePricingUpperBounds } from '@/features/models/utils/tiered-pricing'
+import { KNOWN_PROCESSING_TIERS } from '@/features/models/utils/tiered-pricing-editor'
 
 type ProcessingTierEntry = {
   key: string
@@ -238,12 +239,6 @@ const props = defineProps<{
 
 const { t } = useI18n()
 
-const KNOWN_PROCESSING_TIERS = [
-  { key: 'priority', label: 'Fast（OpenAI）' },
-  { key: 'fast', label: 'Fast（Claude）' },
-  { key: 'flex', label: 'Flex' },
-  { key: 'batch', label: 'Batch' },
-] as const
 const KNOWN_IMAGE_QUALITIES = ['low', 'medium', 'high'] as const
 const activeTierKey = ref('')
 

@@ -142,7 +142,9 @@ fn extract_body_thinking_effort(
     };
     match value {
         None => Some(RequestThinkingEffort::Unspecified),
-        Some(value) => value.as_str().and_then(RequestThinkingEffort::parse_explicit),
+        Some(value) => value
+            .as_str()
+            .and_then(RequestThinkingEffort::parse_explicit),
     }
 }
 
@@ -179,6 +181,11 @@ pub(crate) fn request_thinking_effort(
         }
         Err(_) => return None,
         Ok(None) => {}
+    }
+    if normalized_format == "openai:responses"
+        && aether_ai_formats::openai_persistent_reasoning(body, requested_model)
+    {
+        return Some(RequestThinkingEffort::Explicit("persistent".to_string()));
     }
     extract_body_thinking_effort(&normalized_format, body)
 }
@@ -362,18 +369,15 @@ fn mapping_operation_scope_rank(mapping: &StoredProviderModelMapping) -> u8 {
 }
 
 fn mapping_effort_matches(mapping: &StoredProviderModelMapping, target_effort: &str) -> bool {
-    mapping
-        .thinking_efforts
-        .as_ref()
-        .is_some_and(|efforts| {
-            efforts.iter().any(|item| {
-                let normalized = match item.trim().to_ascii_lowercase().as_str() {
-                    "default" | "unset" => "unspecified".to_string(),
-                    other => other.to_string(),
-                };
-                normalized == target_effort
-            })
+    mapping.thinking_efforts.as_ref().is_some_and(|efforts| {
+        efforts.iter().any(|item| {
+            let normalized = match item.trim().to_ascii_lowercase().as_str() {
+                "default" | "unset" => "unspecified".to_string(),
+                other => other.to_string(),
+            };
+            normalized == target_effort
         })
+    })
 }
 
 pub(crate) fn row_has_thinking_effort_mappings(
@@ -429,8 +433,7 @@ pub(crate) fn resolve_row_thinking_effort_model(
                 left.priority
                     .cmp(&right.priority)
                     .then_with(|| {
-                        mapping_operation_scope_rank(right)
-                            .cmp(&mapping_operation_scope_rank(left))
+                        mapping_operation_scope_rank(right).cmp(&mapping_operation_scope_rank(left))
                     })
                     .then(left.name.cmp(&right.name))
             })
@@ -523,6 +526,33 @@ mod tests {
                 json!({"contents":[{"role":"user","parts":[{"text":"hello"}]}], "generationConfig":{"thinkingConfig":{"thinkingLevel":level}}}),
             ),
         ]
+    }
+
+    #[test]
+    fn astra_persistent_routes_by_preset_for_both_responses_contracts() {
+        let policy = ModelDirectivePolicySnapshot::from_config_values(Some(&json!(true)), None);
+        for (model, body) in [
+            ("gpt-6.3-astra", json!({"reasoning":{"effort":"disabled"}})),
+            (
+                "gpt-6.3-astra",
+                json!({"reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}),
+            ),
+            ("gpt-6.3-astra-persistent", json!({})),
+        ] {
+            assert_eq!(
+                request_thinking_effort(&policy, "openai:responses", model, &body),
+                Some(RequestThinkingEffort::Explicit("persistent".to_string()))
+            );
+        }
+        assert_eq!(
+            request_thinking_effort(
+                &policy,
+                "openai:responses",
+                "other",
+                &json!({"reasoning":{"effort":"disabled"}})
+            ),
+            None
+        );
     }
 
     #[test]

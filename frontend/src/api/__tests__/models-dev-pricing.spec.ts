@@ -142,6 +142,16 @@ describe('buildModelsDevTieredPricing', () => {
 })
 
 describe('resolveModelsDevTieredPricing', () => {
+  it('recognizes the Ultrafast mode key independently of priority', () => {
+    expect(resolveModelsDevTieredPricing('openai', 'gpt-6.2-sol', { input: 2, output: 10 }, {
+      ultrafast: { cost: { input: 6, output: 30 } },
+      fast: { provider: { body: { service_tier: 'priority' } }, cost: { input: 4, output: 20 } },
+    })?.processing_tiers).toEqual({
+      ultrafast: { price_multiplier: 3 },
+      priority: { price_multiplier: 2 },
+    })
+  })
+
   it('uses the GPT-5.5 Pro context tier declared by models.dev without inventing cache prices', () => {
     expect(resolveModelsDevTieredPricing('openai', 'gpt-5.5-pro', {
       input: 30,

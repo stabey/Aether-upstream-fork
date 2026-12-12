@@ -18,6 +18,17 @@ pub use aether_api_metadata::model::{
 };
 const OPENAI_SEARCH_MODEL_DIRECTIVE_SUFFIXES: [&str; 7] =
     ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+const OPENAI_CHAT_MODEL_DIRECTIVE_SUFFIXES: [&str; 9] = [
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "fast",
+    "ultrafast",
+];
 
 pub(crate) fn model_directive_display_model(model: &str) -> Option<String> {
     let model = model.trim();
@@ -80,11 +91,26 @@ pub fn apply_model_directive_overrides_from_model(
                 )?;
                 applied_override = true;
             }
+            ModelOverride::Persistent => {
+                apply_persistent_override(
+                    &mut patched_body,
+                    provider_api_format,
+                    provider_model,
+                    &directive.base_model,
+                )?;
+                applied_override = true;
+            }
             ModelOverride::ServiceTier(tier) => {
                 if is_openai_search {
                     continue;
                 }
-                apply_service_tier_override(&mut patched_body, provider_api_format, *tier)?;
+                apply_service_tier_override(
+                    &mut patched_body,
+                    provider_api_format,
+                    provider_model,
+                    &directive.base_model,
+                    *tier,
+                )?;
                 applied_override = true;
             }
         }
@@ -120,18 +146,27 @@ pub fn default_model_directive_mapping_patch(
             source_model,
             effort,
         )?,
-        ModelOverride::ServiceTier(tier) => {
-            apply_service_tier_override(&mut patch, provider_api_format, tier)?
-        }
+        ModelOverride::Persistent => apply_persistent_override(
+            &mut patch,
+            provider_api_format,
+            provider_model,
+            source_model,
+        )?,
+        ModelOverride::ServiceTier(tier) => apply_service_tier_override(
+            &mut patch,
+            provider_api_format,
+            provider_model,
+            source_model,
+            tier,
+        )?,
     }
     Some(patch)
 }
 
 pub fn default_model_directive_suffixes(provider_api_format: &str) -> &'static [&'static str] {
     match crate::normalize_api_format_alias(provider_api_format).as_str() {
-        "openai:chat" | "openai:responses" | "openai:responses:compact" => {
-            &OPENAI_MODEL_DIRECTIVE_SUFFIXES
-        }
+        "openai:responses" => &OPENAI_MODEL_DIRECTIVE_SUFFIXES,
+        "openai:chat" | "openai:responses:compact" => &OPENAI_CHAT_MODEL_DIRECTIVE_SUFFIXES,
         "openai:search" => &OPENAI_SEARCH_MODEL_DIRECTIVE_SUFFIXES,
         "claude:messages" | "gemini:generate_content" => &CROSS_PROVIDER_MODEL_DIRECTIVE_SUFFIXES,
         _ => &[],
@@ -213,11 +248,40 @@ fn apply_reasoning_effort_override(
     }
 }
 
+fn apply_persistent_override(
+    body: &mut Value,
+    format: &str,
+    provider_model: &str,
+    source_model: &str,
+) -> Option<()> {
+    if crate::normalize_api_format_alias(format) != "openai:responses"
+        || !aether_api_metadata::openai_model_resolves_to_gpt_6_3_astra(
+            provider_model,
+            source_model,
+        )
+    {
+        return None;
+    }
+    // The final provider determines which Persistent wire protocol is used.
+    let reasoning = body
+        .as_object_mut()?
+        .entry("reasoning")
+        .or_insert_with(|| json!({}));
+    set_object_string(reasoning, "effort", "persistent")
+}
+
 fn apply_service_tier_override(
     provider_request_body: &mut Value,
     provider_api_format: &str,
+    provider_model: &str,
+    source_model: &str,
     tier: ServiceTier,
 ) -> Option<()> {
+    if tier == ServiceTier::Ultrafast
+        && aether_api_metadata::openai_model_resolves_to_gpt_6_3_astra(provider_model, source_model)
+    {
+        return None;
+    }
     match crate::normalize_api_format_alias(provider_api_format).as_str() {
         "openai:chat" | "openai:responses" | "openai:responses:compact" => set_object_string(
             provider_request_body,
@@ -552,6 +616,54 @@ mod tests {
         }
         assert!(default_model_directive_suffixes("openai:responses").contains(&"fast"));
         assert!(!default_model_directive_suffixes("openai:search").contains(&"fast"));
+    }
+
+    #[test]
+    fn astra_supports_fixed_efforts_and_separate_service_tiers() {
+        for effort in ["low", "medium", "high", "xhigh", "max", "persistent"] {
+            let mut body = json!({});
+            apply_model_directive_overrides_from_model(
+                &mut body,
+                "openai:responses",
+                "deployment",
+                &format!("gpt-6.3-astra-{effort}-fast"),
+            )
+            .unwrap();
+            assert_eq!(
+                body,
+                json!({"reasoning":{"effort":effort},"service_tier":"priority"})
+            );
+        }
+        for suffix in [
+            "none",
+            "minimal",
+            "ultrafast",
+            "high-persistent",
+            "fast-ultrafast",
+        ] {
+            let mut body = json!({});
+            assert!(apply_model_directive_overrides_from_model(
+                &mut body,
+                "openai:responses",
+                "gpt-6.3-astra",
+                &format!("gpt-6.3-astra-{suffix}"),
+            )
+            .is_none());
+            assert_eq!(body, json!({}));
+        }
+        assert!(parse_model_directive("gpt-6.2-astra-persistent").is_none());
+        let mut body = json!({});
+        apply_model_directive_overrides_from_model(
+            &mut body,
+            "openai:chat",
+            "openai/gpt-6.2-sol",
+            "alias-UltraFast-max",
+        )
+        .unwrap();
+        assert_eq!(
+            body,
+            json!({"reasoning_effort":"max","service_tier":"ultrafast"})
+        );
     }
 
     #[test]

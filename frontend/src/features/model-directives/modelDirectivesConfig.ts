@@ -33,7 +33,7 @@ export const REASONING_EFFORTS = [
 
 export type ReasoningEffort = typeof REASONING_EFFORTS[number]
 
-export const MODEL_DIRECTIVE_SUFFIXES = [...REASONING_EFFORTS, 'ultra', 'fast'] as const
+export const MODEL_DIRECTIVE_SUFFIXES = [...REASONING_EFFORTS, 'ultra', 'persistent', 'fast', 'ultrafast'] as const
 export type ModelDirectiveSuffix = typeof MODEL_DIRECTIVE_SUFFIXES[number]
 
 export const PREFERRED_MODEL_DIRECTIVE_SUFFIX: ModelDirectiveSuffix = 'low'
@@ -49,7 +49,9 @@ export const MODEL_DIRECTIVE_SUFFIX_METADATA: Readonly<
   xhigh: { label: 'xhigh', get description() { return translate('ui.extraHighReasoningEffort') } },
   max: { label: 'max', get description() { return translate('ui.useMaximumReasoningEffortWhenSupported') } },
   ultra: { label: 'ultra', get description() { return translate('ui.codexUltraReasoningPresetForCompatibleCodexModels') } },
+  persistent: { label: 'persistent', get description() { return translate('ui.astraPersistentReasoningPreset') } },
   fast: { label: 'fast', get description() { return translate('ui.fastServiceTier') } },
+  ultrafast: { label: 'ultrafast', get description() { return translate('ui.ultrafastServiceTier') } },
 }
 
 export const MODEL_DIRECTIVE_API_FORMATS = [
@@ -93,16 +95,18 @@ const CROSS_PROVIDER_SUFFIXES: readonly ModelDirectiveSuffix[] = [
   'max',
 ]
 
-const OPENAI_SEARCH_SUFFIXES: readonly ModelDirectiveSuffix[] = MODEL_DIRECTIVE_SUFFIXES
-  .filter(suffix => suffix !== 'fast')
+const OPENAI_CHAT_SUFFIXES = MODEL_DIRECTIVE_SUFFIXES.filter(suffix => suffix !== 'persistent')
+const OPENAI_SEARCH_SUFFIXES = OPENAI_CHAT_SUFFIXES
+  .filter(suffix => suffix !== 'fast' && suffix !== 'ultrafast')
 
 export function defaultModelDirectiveSuffixesForApiFormat(
   apiFormat: string,
 ): readonly ModelDirectiveSuffix[] {
   switch (normalizeModelDirectiveApiFormat(apiFormat)) {
     case 'openai:chat':
-    case 'openai:responses':
     case 'openai:responses:compact':
+      return OPENAI_CHAT_SUFFIXES
+    case 'openai:responses':
       return MODEL_DIRECTIVE_SUFFIXES
     case 'openai:search':
       return OPENAI_SEARCH_SUFFIXES
@@ -127,11 +131,11 @@ export function modelDirectiveBuiltInMappingPreview(
   if (!normalizedSuffix) return undefined
   if (!modelDirectiveSuffixSupportedForApiFormat(apiFormat, normalizedSuffix)) return undefined
 
-  if (normalizedSuffix === 'fast') {
-    if (apiFormat === 'openai:search') return undefined
-    return ['openai:chat', 'openai:responses', 'openai:responses:compact'].includes(apiFormat)
-      ? { service_tier: 'priority' }
-      : undefined
+  if (normalizedSuffix === 'fast' || normalizedSuffix === 'ultrafast') {
+    return { service_tier: normalizedSuffix === 'fast' ? 'priority' : 'ultrafast' }
+  }
+  if (normalizedSuffix === 'persistent') {
+    return { reasoning: { effort: 'persistent' } }
   }
 
   const reasoningEffort = REASONING_EFFORTS.find(effort => effort === normalizedSuffix)

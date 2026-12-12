@@ -385,7 +385,7 @@ describe('RequestDetailDrawer settlement pricing', () => {
 
   it.each([
     { tier: 'priority', label: 'Fast', badgeKey: 'fast' },
-    { tier: 'ultrafast', label: 'ultrafast', badgeKey: 'service-tier' },
+    { tier: 'ultrafast', label: 'Ultrafast', badgeKey: 'service-tier' },
     { tier: 'future-tier', label: 'future-tier', badgeKey: 'service-tier' },
   ])('shows mapping, response model, reasoning, $tier, and Cyber together in the model header', async ({ tier, label, badgeKey }) => {
     apiMocks.getRequestDetail.mockResolvedValue({

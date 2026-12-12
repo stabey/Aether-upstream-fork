@@ -1388,6 +1388,32 @@ mod tests {
     }
 
     #[test]
+    fn ultrafast_uses_its_own_multiplier_across_standard_context_bands() {
+        let pricing = snapshot(
+            Some(json!({
+                "tiers": [
+                    {"up_to": 272000, "input_price_per_1m": 2.0},
+                    {"up_to": null, "input_price_per_1m": 4.0}
+                ],
+                "processing_tiers": {
+                    "priority": {"price_multiplier": 2.0},
+                    "ultrafast": {"price_multiplier": 3.0}
+                }
+            })),
+            None,
+        );
+        let resolved = pricing.resolve_pricing(Some(" UltraFast "), Some("priority"));
+        assert_eq!(
+            resolved.billing_processing_tier.as_deref(),
+            Some("ultrafast")
+        );
+        assert_eq!(resolved.processing_tier_price_multiplier, Some(3.0));
+        let prices = resolved.tiered_pricing.unwrap();
+        assert_eq!(prices["tiers"][0]["input_price_per_1m"], 6.0);
+        assert_eq!(prices["tiers"][1]["input_price_per_1m"], 12.0);
+    }
+
+    #[test]
     fn requested_claude_fast_uses_the_exact_provider_multiplier_overlay() {
         let pricing = snapshot(
             Some(json!({

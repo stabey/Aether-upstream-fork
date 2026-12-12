@@ -182,6 +182,28 @@ describe('TieredPricingEditor processing tiers', () => {
     expect(getFinalPricing()).not.toHaveProperty('processing_tiers')
   })
 
+  it('edits Ultrafast independently from OpenAI Fast', async () => {
+    const { root, getFinalPricing } = mountEditor({
+      tiers: [{ up_to: null, input_price_per_1m: 5, output_price_per_1m: 30 }],
+      processing_tiers: { priority: { price_multiplier: 2 } },
+    } as TieredPricingConfig, {
+      showProcessingTierControls: false,
+      showProcessingTierMultiplierControls: true,
+    })
+    const toggle = root.querySelector<HTMLInputElement>('[data-processing-tier-multiplier="ultrafast"] input')
+    expect(toggle).not.toBeNull()
+    toggle!.click()
+    await nextTick()
+    const input = root.querySelector('[data-testid="processing-tier-multiplier-ultrafast"]') as HTMLInputElement
+    input.value = '3'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    expect(getFinalPricing().processing_tiers).toEqual({
+      priority: { price_multiplier: 2 },
+      ultrafast: { price_multiplier: 3 },
+    })
+  })
+
   it('keeps the grouped Claude Fast option mapped to the internal fast key', async () => {
     const pricing = {
       tiers: [{ up_to: null, input_price_per_1m: 5, output_price_per_1m: 30 }],
@@ -430,7 +452,8 @@ describe('TieredPricingEditor processing tiers', () => {
     } as TieredPricingConfig
     const { root, onUpdate } = mountEditor(pricing)
 
-    expect(root.querySelectorAll('[data-processing-tier]')).toHaveLength(6)
+    expect(root.querySelectorAll('[data-processing-tier]')).toHaveLength(7)
+    expect(root.querySelector('[data-processing-tier="ultrafast"]')?.textContent).toContain('Ultrafast（OpenAI）')
     expect(root.textContent).toContain('Standard')
     expect(root.textContent).toContain('Fast（OpenAI）')
     expect(root.textContent).toContain('Fast（Claude）')

@@ -1,5 +1,14 @@
-pub const OPENAI_MODEL_DIRECTIVE_SUFFIXES: [&str; 8] = [
-    "none", "minimal", "low", "medium", "high", "xhigh", "max", "fast",
+pub const OPENAI_MODEL_DIRECTIVE_SUFFIXES: [&str; 10] = [
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "persistent",
+    "fast",
+    "ultrafast",
 ];
 
 pub const CROSS_PROVIDER_MODEL_DIRECTIVE_SUFFIXES: [&str; 5] =
@@ -20,6 +29,8 @@ pub struct ModelDirectiveSuffixResolution {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelOverride {
     ReasoningEffort(ReasoningEffort),
+    // A Responses preset, not a fixed effort or a Claude/Gemini token budget.
+    Persistent,
     ServiceTier(ServiceTier),
 }
 
@@ -27,6 +38,7 @@ impl ModelOverride {
     pub fn suffix(&self) -> &'static str {
         match self {
             Self::ReasoningEffort(effort) => effort.as_str(),
+            Self::Persistent => "persistent",
             Self::ServiceTier(tier) => tier.as_directive_suffix(),
         }
     }
@@ -125,12 +137,14 @@ impl ReasoningEffort {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceTier {
     Priority,
+    Ultrafast,
 }
 
 impl ServiceTier {
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "fast" => Some(Self::Priority),
+            "ultrafast" => Some(Self::Ultrafast),
             _ => None,
         }
     }
@@ -138,12 +152,14 @@ impl ServiceTier {
     pub fn as_directive_suffix(self) -> &'static str {
         match self {
             Self::Priority => "fast",
+            Self::Ultrafast => "ultrafast",
         }
     }
 
     pub fn as_openai_value(self) -> &'static str {
         match self {
             Self::Priority => "priority",
+            Self::Ultrafast => "ultrafast",
         }
     }
 }
@@ -255,13 +271,18 @@ fn model_directive_suffix_rank(suffix: &str) -> u8 {
 }
 
 fn parse_model_override(suffix: &str) -> Option<ModelOverride> {
+    if suffix.eq_ignore_ascii_case("persistent") {
+        return Some(ModelOverride::Persistent);
+    }
     ReasoningEffort::parse(suffix)
         .map(ModelOverride::ReasoningEffort)
         .or_else(|| ServiceTier::parse(suffix).map(ModelOverride::ServiceTier))
 }
 
 pub fn parse_model_override_for_model(suffix: &str, model: &str) -> Option<ModelOverride> {
-    let _ = model;
+    if suffix.eq_ignore_ascii_case("persistent") && !is_gpt_6_3_astra(model) {
+        return None;
+    }
     parse_model_override(suffix)
 }
 
@@ -277,7 +298,7 @@ pub fn model_directive_builtin_suffix_supported_for_source_model(
 }
 
 fn model_directive_suffix_is_reasoning(suffix: &str) -> bool {
-    ReasoningEffort::parse(suffix).is_some()
+    ReasoningEffort::parse(suffix).is_some() || suffix.eq_ignore_ascii_case("persistent")
 }
 
 pub fn model_directive_base_model(model: &str) -> Option<String> {
@@ -291,7 +312,36 @@ pub fn normalize_model_directive_model(model: &str) -> String {
 }
 
 pub fn openai_model_supports_max_reasoning_effort(model: &str) -> bool {
-    is_openai_gpt_5_6_family(model)
+    matches!(
+        classify_openai_model_identity(model),
+        OpenAiModelIdentity::Gpt56 | OpenAiModelIdentity::Gpt6Reasoning
+    )
+}
+
+fn is_gpt_6_3_astra(model: &str) -> bool {
+    let normalized = model.trim().to_ascii_lowercase().replace('_', "-");
+    let slug = normalized.rsplit('/').next().unwrap_or_default();
+    slug == "gpt-6.3-astra" || slug.starts_with("gpt-6.3-astra-")
+}
+
+pub fn openai_model_resolves_to_gpt_6_3_astra(provider_model: &str, source_model: &str) -> bool {
+    is_gpt_6_3_astra(&openai_model_capability_identity(
+        provider_model,
+        source_model,
+    ))
+}
+
+/// Codex sends its local Persistent preset as "disabled". Restrict this
+/// interpretation to Astra 6.3 so ordinary disabled thinking stays disabled.
+pub fn openai_persistent_reasoning(body: &serde_json::Value, model: &str) -> bool {
+    let Some(reasoning) = body.get("reasoning") else {
+        return false;
+    };
+    reasoning
+        .pointer("/experimental/persistent")
+        .is_some_and(serde_json::Value::is_object)
+        || (reasoning.get("effort").and_then(serde_json::Value::as_str) == Some("disabled")
+            && is_gpt_6_3_astra(model))
 }
 
 pub fn openai_model_supports_prompt_cache_options(model: &str) -> bool {
@@ -311,6 +361,9 @@ pub fn reasoning_effort_supported_for_model(
         "openai:chat" | "openai:responses" | "openai:responses:compact" | "openai:search" => {
             match resolved_openai_model_identity(provider_model, source_model).0 {
                 OpenAiModelIdentity::Gpt56 => effort != ReasoningEffort::Minimal,
+                OpenAiModelIdentity::Gpt6Reasoning => {
+                    !matches!(effort, ReasoningEffort::None | ReasoningEffort::Minimal)
+                }
                 OpenAiModelIdentity::ConcreteOther => effort != ReasoningEffort::Max,
                 OpenAiModelIdentity::Opaque => true,
             }
@@ -358,6 +411,7 @@ fn resolved_openai_model_identity(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OpenAiModelIdentity {
     Gpt56,
+    Gpt6Reasoning,
     ConcreteOther,
     Opaque,
 }
@@ -368,6 +422,14 @@ fn classify_openai_model_identity(model: &str) -> OpenAiModelIdentity {
     }
     let normalized = model.trim().to_ascii_lowercase().replace('_', "-");
     let model = normalized.rsplit('/').next().unwrap_or_default();
+    if matches!(openai_gpt_model_version(model), Some((6, _)))
+        && matches!(
+            model.split('-').nth(2),
+            Some("astra" | "sol" | "terra" | "luna")
+        )
+    {
+        return OpenAiModelIdentity::Gpt6Reasoning;
+    }
     if openai_gpt_model_identity_is_concrete(model)
         || openai_o_series_model_identity_is_concrete(model)
         || model.starts_with("chatgpt-")

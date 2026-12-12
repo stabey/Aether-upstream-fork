@@ -1590,6 +1590,46 @@ mod tests {
     }
 
     #[test]
+    fn codex_astra_discovery_keeps_the_account_card_and_does_not_grant_tiers() {
+        let model = "gpt-6.3-astra";
+        let response = json!({"models": [{
+            "slug":model,"visibility":"list","default_reasoning_level":"medium",
+            "supported_reasoning_levels":[{"effort":"max"},{"effort":"ultra"},{"effort":"persistent"}],
+            "model_messages":{"persistent_instructions":"upstream instructions"},
+            "service_tiers":[{"id":"priority"}]
+        }]});
+        let page = parse_codex_models_response_page(&response).unwrap();
+        assert_eq!(page.fetched_model_ids, [model]);
+        let projected = aether_ai_formats::project_codex_catalog_model_card(
+            &page.cached_models,
+            model,
+            "alias",
+        )
+        .unwrap();
+        assert_eq!(projected["slug"], "alias");
+        assert_eq!(
+            projected["model_messages"],
+            response["models"][0]["model_messages"]
+        );
+        let metadata =
+            super::model_catalog_upstream_metadata("codex", &page.cached_models).unwrap();
+        let capabilities = aether_ai_formats::resolve_codex_responses_model_capabilities(
+            model,
+            model,
+            Some(&metadata),
+        );
+        assert_eq!(
+            capabilities.default_reasoning_effort.as_deref(),
+            Some("medium")
+        );
+        assert!(capabilities.supports_reasoning_effort("persistent"));
+        assert_eq!(capabilities.supported_service_tiers, ["priority"]);
+        assert!(metadata["codex_models"]["cards"]
+            .get("gpt-6.2-sol")
+            .is_none());
+    }
+
+    #[test]
     fn parse_models_response_preserves_gpt_5_6_model_card_capabilities() {
         let card = json!({
             "slug": "gpt-5.6-sol",
@@ -1860,8 +1900,12 @@ mod tests {
         assert_eq!(
             model_ids,
             vec![
+                "gpt-6.3-astra",
+                "gpt-6.2-sol",
+                "gpt-6.2-astra",
                 "gpt-6-astra",
                 "gpt-6.1-sol",
+                "gpt-6.1-terra",
                 "gpt-6-sol",
                 "gpt-6-luna",
                 "gpt-5.6-sol",

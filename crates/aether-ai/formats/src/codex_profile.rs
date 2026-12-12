@@ -57,7 +57,7 @@ impl CodexClientProfile {
 impl Default for CodexClientProfile {
     fn default() -> Self {
         // 最新已核验稳定版本；后台版本刷新继续作为版本真源。
-        Self::cli("0.159.3").expect("built-in Codex CLI profile must be valid")
+        Self::cli("0.177.1").expect("built-in Codex CLI profile must be valid")
     }
 }
 

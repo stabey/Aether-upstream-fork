@@ -44,7 +44,17 @@ pub const LIVE_SESSION_METADATA_KEY: &str = "live_session";
 pub const REALTIME_SESSION_METADATA_KEY: &str = "realtime_session";
 
 pub fn extract_provider_reasoning_effort_from_body(value: Option<&Value>) -> Option<String> {
-    let object = value.and_then(Value::as_object)?;
+    let body = value?;
+    let object = body.as_object()?;
+    if aether_api_metadata::openai_persistent_reasoning(
+        body,
+        object
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    ) {
+        return Some("persistent".to_string());
+    }
     object
         .get("reasoning_effort")
         .and_then(Value::as_str)
@@ -3084,6 +3094,29 @@ mod tests {
         WEBSOCKET_MODE_METADATA_KEY, WEBSOCKET_TRANSPORT_METADATA_KEY,
     };
     use serde_json::{json, Value};
+
+    #[test]
+    fn persistent_usage_recognizes_codex_and_public_responses_without_relabeling_disabled() {
+        for (body, effort) in [
+            (
+                json!({"model":"gpt-6.3-astra","reasoning":{"effort":"disabled"}}),
+                "persistent",
+            ),
+            (
+                json!({"reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}),
+                "persistent",
+            ),
+            (
+                json!({"model":"other","reasoning":{"effort":"disabled"}}),
+                "disabled",
+            ),
+        ] {
+            assert_eq!(
+                super::extract_provider_reasoning_effort_from_body(Some(&body)).as_deref(),
+                Some(effort)
+            );
+        }
+    }
 
     #[test]
     fn provider_fact_normalization_preserves_trimmed_byte_limit() {

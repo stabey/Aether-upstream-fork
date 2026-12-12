@@ -29,7 +29,9 @@ describe('modelDirectivesConfig', () => {
     expect(MODEL_DIRECTIVE_SUFFIXES).toEqual([
       ...REASONING_EFFORTS,
       'ultra',
+      'persistent',
       'fast',
+      'ultrafast',
     ])
     expect(defaultModelDirectiveSuffixesForApiFormat('openai:responses')).toContain('ultra')
     expect(defaultModelDirectiveSuffixesForApiFormat('openai:search')).toContain('ultra')
@@ -47,6 +49,16 @@ describe('modelDirectivesConfig', () => {
       service_tier: 'priority',
     })
     expect(modelDirectiveBuiltInMappingPreview('openai:search', 'fast')).toBeUndefined()
+    expect(modelDirectiveBuiltInMappingPreview('openai:responses', 'persistent')).toEqual({
+      reasoning: { effort: 'persistent' },
+    })
+    expect(modelDirectiveBuiltInMappingPreview('openai:chat', 'persistent')).toBeUndefined()
+    expect(modelDirectiveBuiltInMappingPreview('openai:responses:compact', 'persistent')).toBeUndefined()
+    expect(modelDirectiveBuiltInMappingPreview('openai:responses', 'ULTRAFAST')).toEqual({
+      service_tier: 'ultrafast',
+    })
+    expect(modelDirectiveBuiltInMappingPreview('openai:search', 'ultrafast')).toBeUndefined()
+    expect(modelDirectiveBuiltInMappingPreview('claude:messages', 'ultrafast')).toBeUndefined()
     expect(modelDirectiveBuiltInMappingPreview('claude:messages', 'medium')).toEqual({
       output_config: { effort: 'medium' },
       thinking: { type: 'enabled', budget_tokens: 2048 },

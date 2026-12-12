@@ -39,6 +39,7 @@ export function formatServiceTierFact(value: unknown): string | null {
   if (normalized === null) return null
 
   const canonical = normalized.toLowerCase()
+  if (canonical === 'ultrafast') return 'Ultrafast'
   return canonical === 'priority' || canonical === 'fast'
     ? 'Fast'
     : normalized

@@ -1956,6 +1956,8 @@ mod tests {
         };
 
         assert!(build("gpt-5.6-sol").is_some());
+        assert!(build("openai/gpt-6.3-astra").is_some());
+        assert!(build("gpt-6.2-sol").is_some());
         assert!(build("gpt-5.4").is_none());
     }
 

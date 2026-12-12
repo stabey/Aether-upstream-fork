@@ -77,6 +77,8 @@ pub struct CodexResponsesModelCapabilities {
     pub default_reasoning_effort: Option<String>,
     pub default_reasoning_summary: Option<String>,
     pub supported_reasoning_efforts: Vec<String>,
+    #[serde(default)]
+    pub multi_agent_reasoning_effort: Option<String>,
     pub supports_parallel_tool_calls: bool,
     pub support_verbosity: bool,
     pub default_verbosity: Option<String>,
@@ -111,6 +113,7 @@ fn conservative_codex_responses_model_capabilities() -> CodexResponsesModelCapab
         default_reasoning_effort: None,
         default_reasoning_summary: None,
         supported_reasoning_efforts: Vec::new(),
+        multi_agent_reasoning_effort: None,
         supports_parallel_tool_calls: false,
         support_verbosity: false,
         default_verbosity: None,
@@ -169,6 +172,15 @@ pub fn codex_responses_model_capabilities_from_card(
             })
             .collect();
     }
+    capabilities.multi_agent_reasoning_effort = card
+        .get("multi_agent_reasoning_effort")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|effort| {
+            !matches!(*effort, "" | "ultra" | "persistent")
+                && capabilities.supports_reasoning_effort(effort)
+        })
+        .map(str::to_owned);
     if model_id == "gpt-5.4-mini" {
         capabilities.default_reasoning_effort = Some("none".to_string());
         if !capabilities.supported_reasoning_efforts.is_empty()
@@ -196,17 +208,38 @@ pub fn codex_responses_model_capabilities_from_card(
     {
         capabilities.default_verbosity = Some(value.to_ascii_lowercase());
     }
-    if let Some(service_tiers) = card.get("service_tiers").and_then(Value::as_array) {
-        capabilities.supported_service_tiers = service_tiers
-            .iter()
-            .filter_map(|tier| {
-                tier.get("id")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .map(str::to_string)
-            })
-            .collect();
+    // New cards use service_tiers[].id. Older accounts may only advertise
+    // additional_speed_tiers. An explicit empty service_tiers list wins.
+    if let Some(tiers) = card
+        .get("service_tiers")
+        .and_then(Value::as_array)
+        .or_else(|| card.get("additional_speed_tiers").and_then(Value::as_array))
+    {
+        for tier in tiers {
+            let Some(id) = tier
+                .get("id")
+                .unwrap_or(tier)
+                .as_str()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+            else {
+                continue;
+            };
+            let id = if id.eq_ignore_ascii_case("fast") {
+                "priority"
+            } else if id.eq_ignore_ascii_case("ultrafast") {
+                "ultrafast"
+            } else {
+                id
+            };
+            if !capabilities
+                .supported_service_tiers
+                .iter()
+                .any(|known| known == id)
+            {
+                capabilities.supported_service_tiers.push(id.to_owned());
+            }
+        }
     }
     Some((model_id.to_string(), capabilities))
 }
@@ -383,10 +416,11 @@ fn bundled_codex_model_card(spec: BundledCodexModelCardSpec<'_>) -> Value {
 pub fn bundled_codex_model_cards() -> &'static [Value] {
     static CARDS: OnceLock<Vec<Value>> = OnceLock::new();
     CARDS.get_or_init(|| {
-        // 公开能力快照来自 openai/codex rust-v0.159.3 的
-        // codex-rs/models-manager/models.json；账户远端目录继续优先。
-        let mut cards: Vec<Value> = serde_json::from_str(include_str!("codex_models_0_159_3.json"))
-            .expect("bundled Codex model capability snapshot must be valid JSON");
+        // openai/codex@219674a394f6 codex-rs/models-manager/models.json,
+        // excluding model_messages and available_in_plans. Remote cards take precedence.
+        let mut cards: Vec<Value> =
+            serde_json::from_str(include_str!("codex_model_capabilities.json"))
+                .expect("bundled Codex model capability snapshot must be valid JSON");
         for card in &mut cards {
             let object = card.as_object_mut().expect("model card must be an object");
             object.insert("id".to_string(), object["slug"].clone());
@@ -1140,6 +1174,50 @@ fn codex_requested_passthrough_includes(
         .collect()
 }
 
+// Codex resolves picker presets locally before sending a normal request or a
+// configuration_update. Accept clients which send the picker name verbatim.
+fn resolve_codex_reasoning_presets(
+    body: &mut serde_json::Map<String, Value>,
+    capabilities: &CodexResponsesModelCapabilities,
+    provider_model: &str,
+    source_model: &str,
+) {
+    let resolve = |reasoning: &mut Value| {
+        let Some(effort) = reasoning.get_mut("effort") else {
+            return;
+        };
+        match effort.as_str() {
+            Some("persistent")
+                if capabilities.supports_reasoning_effort("persistent")
+                    || aether_api_metadata::openai_model_resolves_to_gpt_6_3_astra(
+                        provider_model,
+                        source_model,
+                    ) =>
+            {
+                *effort = json!("disabled");
+            }
+            Some("ultra") if capabilities.supports_reasoning_effort("ultra") => {
+                if let Some(level) = &capabilities.multi_agent_reasoning_effort {
+                    *effort = json!(level);
+                }
+            }
+            _ => {}
+        }
+    };
+    if let Some(reasoning) = body.get_mut("reasoning") {
+        resolve(reasoning);
+    }
+    if let Some(input) = body.get_mut("input").and_then(Value::as_array_mut) {
+        for item in input {
+            if item.get("type").and_then(Value::as_str) == Some("configuration_update") {
+                if let Some(reasoning) = item.get_mut("reasoning") {
+                    resolve(reasoning);
+                }
+            }
+        }
+    }
+}
+
 fn ensure_codex_reasoning_defaults(
     body_object: &mut serde_json::Map<String, Value>,
     capabilities: &CodexResponsesModelCapabilities,
@@ -1175,7 +1253,11 @@ fn ensure_codex_reasoning_defaults(
     let Some(reasoning_object) = reasoning.as_object_mut() else {
         return;
     };
-    if reasoning_object.get("effort").is_none_or(Value::is_null) {
+    let has_persistent_config = reasoning_object
+        .get("experimental")
+        .and_then(|experimental| experimental.get("persistent"))
+        .is_some_and(Value::is_object);
+    if !has_persistent_config && reasoning_object.get("effort").is_none_or(Value::is_null) {
         let default_effort = if supports_reasoning_mode
             && reasoning_object
                 .get("mode")
@@ -1993,6 +2075,12 @@ fn apply_codex_openai_responses_special_body_edits_with_source_model_and_capabil
         supports_reasoning_mode,
         body_rules,
     );
+    resolve_codex_reasoning_presets(
+        body_object,
+        capabilities,
+        &effective_provider_model,
+        source_model,
+    );
     apply_codex_model_request_capabilities(
         body_object,
         provider_api_format,
@@ -2361,15 +2449,24 @@ mod tests {
 
     #[test]
     fn bundled_latest_cli_models_preserve_capabilities_without_account_data() {
-        for model in ["gpt-6-astra", "gpt-6.1-sol"] {
+        for (model, context, min_version) in [
+            ("gpt-6-astra", 272_000, "0.153.0"),
+            ("gpt-6.1-sol", 500_000, "0.153.0"),
+            ("gpt-6.3-astra", 272_000, "0.177.0"),
+        ] {
             let card = bundled_codex_model_cards()
                 .iter()
                 .find(|card| card["slug"] == model)
                 .unwrap();
-            assert_eq!(card["context_window"], 272_000);
+            assert_eq!(card["context_window"], context);
             assert_eq!(card["max_context_window"], 872_000);
             assert_eq!(card["comp_hash"], "3000");
-            assert_eq!(card["minimal_client_version"], "0.153.0");
+            assert_eq!(card["minimal_client_version"], min_version);
+            let mut efforts = vec!["low", "medium", "high", "xhigh", "max", "ultra"];
+            if model == "gpt-6.3-astra" {
+                efforts.push("persistent");
+                assert_eq!(card["input_modalities"], json!(["text", "image", "audio"]));
+            }
             assert_eq!(
                 card["supported_reasoning_levels"]
                     .as_array()
@@ -2377,9 +2474,11 @@ mod tests {
                     .iter()
                     .map(|level| level["effort"].as_str().unwrap())
                     .collect::<Vec<_>>(),
-                ["low", "medium", "high", "xhigh", "max", "ultra"]
+                efforts
             );
             for private in [
+                "model_messages",
+                "available_in_plans",
                 "account_id",
                 "user_id",
                 "installation_id",

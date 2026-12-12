@@ -246,7 +246,7 @@ export function buildServiceTierBadgePresentation(
   if (requestedLabel) titleLines.push(`计费档位：${requestedLabel}`)
   const title = titleLines.join('\n')
   return {
-    label: 'Fast',
+    label: requestedLabel ?? 'Fast',
     className: '!bg-transparent text-blue-500 dark:text-blue-300',
     title,
     ariaLabel: titleLines.join('，'),
@@ -256,8 +256,7 @@ export function buildServiceTierBadgePresentation(
 export function getServiceTierBadge(record: UsageRecord): ServiceTierBadgePresentation | null {
   const requestedRaw = normalizeServiceTier(record.service_tier)
   const requested = canonicalServiceTier(requestedRaw)
-  const requestedFast = requested === 'priority'
-  if (!requestedFast) return null
+  if (requested !== 'priority' && requested !== 'ultrafast') return null
   return buildServiceTierBadgePresentation(requestedRaw)
 }
 

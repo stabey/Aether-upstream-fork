@@ -103,6 +103,28 @@ fn finalize_openai_provider_request_with_codex_model_capabilities_and_reasoning_
     let model_capabilities = is_codex_reasoning_endpoint
         .then(|| model_capabilities.or(resolved_model_capabilities.as_ref()))
         .flatten();
+    if crate::is_openai_responses_family_format(finalization.provider_api_format)
+        || crate::api_format_alias_matches(finalization.provider_api_format, "openai:chat")
+    {
+        if let Some(Value::String(tier)) = body.get_mut("service_tier") {
+            if tier.trim().eq_ignore_ascii_case("ultrafast") && tier != "ultrafast" {
+                *tier = "ultrafast".to_owned();
+            }
+        }
+    }
+    // The same-format transport also calls this before it knows the provider.
+    // Keep the preset intact until the final upstream contract is known.
+    if !is_codex_reasoning_endpoint
+        && !finalization.provider_type.is_empty()
+        && crate::is_openai_responses_format(finalization.provider_api_format)
+    {
+        super::reasoning::expand_persistent_preset(
+            body,
+            finalization.provider_model,
+            finalization.source_model,
+        )
+        .map_err(OpenAiProviderRequestContractViolation::Reasoning)?;
+    }
     match crate::normalize_api_format_alias(finalization.source_api_format).as_str() {
         "openai:responses" | "openai:responses:compact" => {
             if websocket_continuation {
@@ -591,6 +613,171 @@ mod tests {
     }
 
     #[test]
+    fn astra_presets_are_resolved_on_the_provider_wire() {
+        let astra = "gpt-6.3-astra";
+        let finalization = OpenAiProviderRequestFinalization {
+            source_api_format: "openai:responses",
+            provider_api_format: "openai:responses",
+            provider_type: "codex",
+            provider_model: astra,
+            source_model: astra,
+            body_rules: None,
+            upstream_is_stream: true,
+            require_body_stream_field: true,
+        };
+        let mut codex = json!({
+            "model":astra,
+            "input":[
+                {"type":"message","role":"user","content":"test"},
+                {"type":"configuration_update","reasoning":{"effort":"ultra"}},
+                {"type":"configuration_update","reasoning":{"effort":"persistent"}}
+            ],
+            "reasoning":{"effort":"persistent"},
+            "service_tier":"priority"
+        });
+        finalize_openai_provider_request(&mut codex, finalization).unwrap();
+        assert_eq!(codex["reasoning"]["effort"], "disabled");
+        assert_eq!(codex["input"][1]["reasoning"]["effort"], "xhigh");
+        assert_eq!(codex["input"][2]["reasoning"]["effort"], "disabled");
+        assert_eq!(codex["service_tier"], "priority");
+
+        let openai = OpenAiProviderRequestFinalization {
+            provider_type: "openai",
+            ..finalization
+        };
+        let mut body = json!({
+            "model":astra,"input":"test","reasoning":{"effort":"persistent","summary":"auto"},
+            "tools":[{"type":"function","name":"lookup"}]
+        });
+        for _ in 0..2 {
+            finalize_openai_provider_request(&mut body, openai).unwrap();
+            assert_eq!(
+                body["reasoning"],
+                json!({
+                    "summary":"auto","experimental":{"persistent":{"deadline":"24h"}}
+                })
+            );
+            assert_eq!(
+                body["tools"],
+                json!([{"type":"function","name":"lookup"},{"type":"clock"}])
+            );
+            assert!(body.get("background").is_none());
+        }
+        finalize_openai_provider_request(&mut body, finalization).unwrap();
+        assert!(body["reasoning"].get("effort").is_none());
+    }
+
+    #[test]
+    fn only_explicit_persistent_opts_in_to_a_public_astra_run() {
+        let model = "gpt-6.3-astra";
+        let finalization = OpenAiProviderRequestFinalization {
+            source_api_format: "openai:responses",
+            provider_api_format: "openai:responses",
+            provider_type: "openai",
+            provider_model: model,
+            source_model: model,
+            body_rules: None,
+            upstream_is_stream: true,
+            require_body_stream_field: true,
+        };
+        for (upstream, target, effort) in [
+            ("openai", model, "disabled"),
+            ("", model, "persistent"),
+            ("openai", "gpt-6.2-sol", "persistent"),
+        ] {
+            let mut body = json!({"model":target, "input":"test", "reasoning":{"effort":effort}});
+            finalize_openai_provider_request(
+                &mut body,
+                OpenAiProviderRequestFinalization {
+                    provider_type: upstream,
+                    provider_model: target,
+                    ..finalization
+                },
+            )
+            .unwrap();
+            assert_eq!(body["reasoning"], json!({"effort":effort}));
+            assert!(body.get("tools").is_none());
+        }
+        let mut body = json!({
+            "model":"deployment", "input":"test", "tools":[{"type":"clock"}],
+            "reasoning":{"effort":"persistent", "experimental":{"persistent":{"deadline":"24h"}}}
+        });
+        finalize_openai_provider_request(
+            &mut body,
+            OpenAiProviderRequestFinalization {
+                provider_model: "deployment",
+                ..finalization
+            },
+        )
+        .unwrap();
+        assert_eq!(body["tools"], json!([{"type":"clock"}]));
+        assert_eq!(
+            body["reasoning"],
+            json!({"experimental":{"persistent":{"deadline":"24h"}}})
+        );
+    }
+
+    #[test]
+    fn astra_persistent_and_ultra_respect_the_client_and_account_card() {
+        let model = "gpt-6.3-astra";
+        let finalization = OpenAiProviderRequestFinalization {
+            source_api_format: "openai:responses",
+            provider_api_format: "openai:responses",
+            provider_type: "codex",
+            provider_model: model,
+            source_model: model,
+            body_rules: None,
+            upstream_is_stream: true,
+            require_body_stream_field: true,
+        };
+        let metadata = crate::build_codex_model_catalog_metadata(&[json!({
+            "slug":model, "use_responses_lite":true,
+            "default_reasoning_level":"medium", "multi_agent_reasoning_effort":"high",
+            "supported_reasoning_levels":[{"effort":"high"},{"effort":"ultra"},{"effort":"persistent"}],
+            "additional_speed_tiers":["fast","ultrafast"]
+        })]);
+        let card = resolve_codex_responses_model_capabilities_for_request(
+            model,
+            model,
+            Some(&metadata),
+            true,
+        );
+        assert_eq!(card.supported_service_tiers, ["priority", "ultrafast"]);
+        for (requested, upstream) in [("disabled", "disabled"), ("ultra", "high"), ("max", "max")] {
+            let mut body = json!({"model":model,"input":[],"reasoning":{"effort":requested}});
+            finalize_openai_provider_request_with_codex_model_capabilities(
+                &mut body,
+                finalization,
+                Some(&card),
+            )
+            .unwrap();
+            assert_eq!(body["reasoning"]["effort"], upstream);
+        }
+    }
+
+    #[test]
+    fn openai_ultrafast_is_normalized_even_when_missing_from_the_account_card() {
+        for provider_type in ["openai", "codex"] {
+            let mut body = json!({"model":"gpt-6.2-sol", "input":[], "service_tier":" UltraFast "});
+            finalize_openai_provider_request(
+                &mut body,
+                OpenAiProviderRequestFinalization {
+                    source_api_format: "openai:responses",
+                    provider_api_format: "openai:responses",
+                    provider_type,
+                    provider_model: "gpt-6.2-sol",
+                    source_model: "gpt-6.2-sol",
+                    body_rules: None,
+                    upstream_is_stream: true,
+                    require_body_stream_field: true,
+                },
+            )
+            .unwrap();
+            assert_eq!(body["service_tier"], "ultrafast");
+        }
+    }
+
+    #[test]
     fn codex_finalization_preserves_explicit_service_tiers() {
         let capabilities = CodexResponsesModelCapabilities {
             use_responses_lite: false,
@@ -598,6 +785,7 @@ mod tests {
             default_reasoning_effort: None,
             default_reasoning_summary: None,
             supported_reasoning_efforts: Vec::new(),
+            multi_agent_reasoning_effort: None,
             supports_parallel_tool_calls: true,
             support_verbosity: false,
             default_verbosity: None,
@@ -663,6 +851,7 @@ mod tests {
             default_reasoning_effort: Some("ultra".to_string()),
             default_reasoning_summary: None,
             supported_reasoning_efforts: vec!["max".to_string(), "ultra".to_string()],
+            multi_agent_reasoning_effort: None,
             supports_parallel_tool_calls: true,
             support_verbosity: true,
             default_verbosity: Some("low".to_string()),
@@ -802,6 +991,7 @@ mod tests {
             default_reasoning_effort: Some("VendorEffortX".to_string()),
             default_reasoning_summary: None,
             supported_reasoning_efforts: vec!["VendorEffortX".to_string()],
+            multi_agent_reasoning_effort: None,
             supports_parallel_tool_calls: true,
             support_verbosity: true,
             default_verbosity: Some("low".to_string()),

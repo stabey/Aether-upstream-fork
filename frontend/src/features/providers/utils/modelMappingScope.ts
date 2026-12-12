@@ -174,6 +174,8 @@ export const MODEL_MAPPING_THINKING_EFFORT_ORDER = [
   'high',
   'xhigh',
   'max',
+  'ultra',
+  'persistent',
 ] as const
 
 export function normalizeModelMappingThinkingEfforts(
@@ -214,6 +216,10 @@ export function formatModelMappingThinkingEffortItem(effort: string): string {
       return t('providers.modelMapping.scope.thinkingEffort.xhigh')
     case 'max':
       return t('providers.modelMapping.scope.thinkingEffort.max')
+    case 'ultra':
+      return 'Ultra'
+    case 'persistent':
+      return t('providers.modelMapping.scope.thinkingEffort.persistent')
     default:
       return effort
   }

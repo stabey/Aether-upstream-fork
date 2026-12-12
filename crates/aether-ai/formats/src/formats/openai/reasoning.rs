@@ -15,6 +15,60 @@ pub struct OpenAiReasoningContractViolation {
     pub reason: String,
 }
 
+/// Only an explicit Astra preset opts into a persistent run. In particular,
+/// never turn a raw "disabled" effort into a 24-hour public API request.
+pub(super) fn expand_persistent_preset(
+    body: &mut Value,
+    provider_model: &str,
+    source_model: &str,
+) -> Result<(), OpenAiReasoningContractViolation> {
+    if body.pointer("/reasoning/effort").and_then(Value::as_str) != Some("persistent") {
+        return Ok(());
+    }
+    let model = body
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or(provider_model);
+    if !aether_api_metadata::openai_model_resolves_to_gpt_6_3_astra(model, source_model) {
+        return Ok(());
+    }
+    let invalid = |field: &str| OpenAiReasoningContractViolation {
+        kind: OpenAiReasoningViolationKind::InvalidType,
+        field: field.to_owned(),
+        value: None,
+        reason: format!("invalid {field} for persistent reasoning"),
+    };
+    let reasoning = body["reasoning"].as_object_mut().expect("checked effort");
+    let experimental = reasoning
+        .entry("experimental")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .ok_or_else(|| invalid("reasoning.experimental"))?;
+    let persistent = experimental
+        .entry("persistent")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .ok_or_else(|| invalid("reasoning.experimental.persistent"))?;
+    persistent
+        .entry("deadline")
+        .or_insert_with(|| serde_json::json!("24h"));
+    reasoning.remove("effort");
+    let tools = body
+        .as_object_mut()
+        .expect("checked effort")
+        .entry("tools")
+        .or_insert_with(|| serde_json::json!([]))
+        .as_array_mut()
+        .ok_or_else(|| invalid("tools"))?;
+    if !tools
+        .iter()
+        .any(|tool| tool.get("type").and_then(Value::as_str) == Some("clock"))
+    {
+        tools.push(serde_json::json!({"type": "clock"}));
+    }
+    Ok(())
+}
+
 pub fn validate_openai_reasoning_request(
     source_api_format: &str,
     provider_api_format: &str,

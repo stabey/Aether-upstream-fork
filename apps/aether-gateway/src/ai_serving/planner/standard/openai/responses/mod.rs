@@ -740,6 +740,10 @@ fn update_normalization_codex_capabilities_digest(
         capabilities.default_reasoning_summary.as_deref(),
     );
     update_normalization_string_vec_digest(digest, &capabilities.supported_reasoning_efforts);
+    update_normalization_optional_string_digest(
+        digest,
+        capabilities.multi_agent_reasoning_effort.as_deref(),
+    );
     update_normalization_optional_string_digest(digest, capabilities.default_verbosity.as_deref());
     update_normalization_string_vec_digest(digest, &capabilities.supported_service_tiers);
 }

@@ -31,7 +31,7 @@ const TOKEN_PRICE_FIELDS = [
   'cache_creation_price_per_1m',
   'cache_read_price_per_1m',
 ] as const
-const PROCESSING_MODE_FALLBACK_KEYS = new Set(['fast', 'priority', 'flex', 'batch'])
+const PROCESSING_MODE_FALLBACK_KEYS = new Set(['fast', 'priority', 'ultrafast', 'flex', 'batch'])
 // Models.dev experimental Fast/priority prices are flat even when Standard has
 // context bands. Their multiplier is relative to the first Standard band only.
 const FLAT_MULTIPLIER_PROCESSING_TIERS = new Set(['fast', 'priority'])

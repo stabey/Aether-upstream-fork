@@ -810,10 +810,45 @@ async fn run_static_codex_model_catalog_scenario() {
     for slug in ["gpt-6.2-sol", "gpt-6.2-astra"] {
         assert!(expected_models.iter().any(|model| model["slug"] == slug));
     }
+    let astra = &expected_models[0];
+    assert_eq!(astra["slug"], "gpt-6.3-astra");
+    assert_eq!(astra["minimal_client_version"], "0.177.0");
+    assert!(astra["model_messages"]["persistent_instructions"].is_string());
+    assert!(astra["supported_reasoning_levels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|level| level["effort"] == "persistent"));
+    for card in expected_models {
+        let slug = card["slug"].as_str().unwrap();
+        let ultrafast = matches!(
+            slug,
+            "gpt-6-astra" | "gpt-6.1-sol" | "gpt-6.2-sol" | "gpt-6.2-astra"
+        );
+        assert_eq!(
+            card["service_tiers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tier| tier["id"] == "ultrafast"),
+            ultrafast,
+            "{slug}"
+        );
+        assert_eq!(
+            card["additional_speed_tiers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tier| tier == "ultrafast"),
+            ultrafast,
+            "{slug}"
+        );
+    }
 
     for suffix in [
         "",
         "?client_version=0.169.0",
+        "?client_version=0.177.1",
         "?client_version=0.1.0",
         "?client_version=9.999.999",
         "?client_version=desktop-preview",

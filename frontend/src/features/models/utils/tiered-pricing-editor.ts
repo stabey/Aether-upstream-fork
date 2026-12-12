@@ -90,6 +90,7 @@ export const UNBOUNDED_THRESHOLD_VALUE = -2
 export const KNOWN_PROCESSING_TIERS = [
   { key: 'priority', label: 'Fast（OpenAI）' },
   { key: 'fast', label: 'Fast（Claude）' },
+  { key: 'ultrafast', label: 'Ultrafast（OpenAI）' },
   { key: 'flex', label: 'Flex' },
   { key: 'batch', label: 'Batch' },
 ] as const
@@ -97,6 +98,7 @@ export const KNOWN_PROCESSING_TIERS = [
 export const COMPACT_PROCESSING_TIERS = [
   { key: 'priority', label: 'OpenAI', detail: 'Chat / Responses', group: 'Fast' },
   { key: 'fast', label: 'Claude', detail: 'Messages', group: 'Fast' },
+  { key: 'ultrafast', label: 'Ultrafast', detail: 'OpenAI' },
   { key: 'flex', label: 'Flex' },
   { key: 'batch', label: 'Batch' },
 ] as const

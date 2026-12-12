@@ -479,7 +479,18 @@ fn sanitize_websocket_transport(value: &str) -> Option<String> {
 fn sanitize_reasoning_effort(value: &str) -> Option<String> {
     known_lowercase(
         value,
-        &["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+        &[
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+            "persistent",
+            "disabled",
+        ],
     )
 }
 
@@ -496,6 +507,7 @@ fn sanitize_service_tier(value: &str) -> Option<String> {
             "free_tier",
             "priority",
             "standard",
+            "ultrafast",
         ],
     )
 }
@@ -1393,6 +1405,31 @@ mod tests {
         billing_multiplier_snapshot, preserve_usage_routing_group_snapshot,
         sanitize_usage_request_metadata, sanitize_usage_request_metadata_ref,
     };
+
+    #[test]
+    fn openai_presets_and_ultrafast_survive_usage_and_settlement_projection() {
+        let metadata = sanitize_usage_request_metadata(Some(json!({
+            "requested_reasoning_effort": "Persistent",
+            "provider_reasoning_effort": "ultra",
+            "provider_service_tier": "UltraFast",
+            "provider_actual_service_tier": "ultrafast",
+            "billing_dimensions": {"requested_processing_tier": "ultrafast"},
+            "settlement_snapshot": {"pricing_snapshot": {"billing_processing_tier": "ultrafast"}}
+        })))
+        .unwrap();
+        assert_eq!(metadata["requested_reasoning_effort"], "persistent");
+        assert_eq!(metadata["provider_reasoning_effort"], "ultra");
+        assert_eq!(metadata["provider_service_tier"], "ultrafast");
+        assert_eq!(metadata["provider_actual_service_tier"], "ultrafast");
+        assert_eq!(
+            metadata["billing_dimensions"]["requested_processing_tier"],
+            "ultrafast"
+        );
+        assert_eq!(
+            metadata["settlement_snapshot"]["pricing_snapshot"]["billing_processing_tier"],
+            "ultrafast"
+        );
+    }
 
     #[test]
     fn wallet_fallback_survives_sparse_video_completion_and_removes_plan_reservation() {
