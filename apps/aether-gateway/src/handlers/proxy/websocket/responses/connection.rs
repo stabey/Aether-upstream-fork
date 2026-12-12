@@ -13,6 +13,7 @@ use super::continuation::{
     ResponsesWebSocketContinuationRecord, ResponsesWebSocketContinuationRegistry,
 };
 use super::frame::{encode_opaque_websocket_event, ParsedResponsesWebSocketFrame};
+use super::interrupt::InterruptAck;
 use super::lifecycle::{
     await_pending_adapter_observation, finalize_active_turn, queue_turn_finalization,
     settle_turn_finalization, spawn_bounded_adapter_observation, PreviousAttemptSettled,
@@ -69,6 +70,7 @@ pub(super) async fn relay_bound_connection(
     context: &WebSocketRequestContext,
 ) {
     let mut client_connected = true;
+    let mut interrupt_ack = InterruptAck::default();
     loop {
         if !client_connected && !bound.turn_state.response_in_flight() {
             close_bound_upstream(bound).await;
@@ -156,6 +158,9 @@ pub(super) async fn relay_bound_connection(
                 .await
                 {
                     RelayDisposition::Continue => {}
+                    RelayDisposition::InterruptSent(id) => {
+                        interrupt_ack.expect(bound.next_turn_index, id);
+                    }
                     RelayDisposition::Close => {
                         finalize_active_turn(
                             bound,
@@ -324,6 +329,9 @@ pub(super) async fn relay_bound_connection(
                     mark_active_response_retry_unsafe(bound, "invalid_upstream_event");
                 }
                 if let Some(event) = parsed_upstream_event {
+                    if !interrupt_ack.should_forward(bound.next_turn_index, event) {
+                        continue;
+                    }
                     observe_active_response_rebind_safety(bound, event);
                     if bound.pending_adapter_drain.is_none()
                         && bound.adapter.observes_upstream_events()
@@ -406,13 +414,17 @@ pub(super) async fn relay_bound_connection(
                         // Remember every successful response on this physical
                         // socket, including store=false responses that exist
                         // only in the provider's connection-local cache.
+                        let updates = bound.turn_state.attempt()
+                            .map(|attempt| attempt.reasoning_updates.clone())
+                            .unwrap_or_default();
                         bound
                             .continuation_response_ids
-                            .remember_connection_local(response_id);
+                            .remember_connection_local(response_id, updates);
                     }
                     if let Some(registration) =
                         prepare_persisted_continuation_registration(bound, context, frame)
                     {
+                        let updates = registration.record.reasoning_updates.clone();
                         if let Some(response_id) =
                             register_persisted_continuation_before_terminal_delivery(
                             state,
@@ -423,7 +435,7 @@ pub(super) async fn relay_bound_connection(
                         {
                             bound
                                 .continuation_response_ids
-                                .remember_persisted(response_id.as_str());
+                                .remember_persisted(response_id.as_str(), updates);
                         }
                     }
                 }
@@ -611,6 +623,9 @@ pub(super) async fn relay_bound_connection(
                     Some(ResponsesWebSocketRelayDirective::ForwardEvents(events)) => {
                         for event in events {
                             let event = event.as_ref();
+                            if !interrupt_ack.should_forward(bound.next_turn_index, event) {
+                                continue;
+                            }
                             let text = match bound
                                 .redaction_restorer
                                 .restore_provider_frame_text(event)
@@ -834,6 +849,11 @@ fn prepare_persisted_continuation_registration(
         &bound.body_normalization,
         bound.redaction_restorer.has_sessions(),
         bound.responses_lite_static_config.clone(),
+        bound
+            .continuation_response_ids
+            .reasoning(&response_id)
+            .cloned()
+            .unwrap_or_default(),
     ) {
         Ok(record) => record,
         Err(error) => {
@@ -1029,6 +1049,11 @@ mod tests {
         assert_eq!(
             connection_local_terminal_response_id(None, &completed),
             None
+        );
+        assert_eq!(
+            connection_local_terminal_response_id(Some(&omitted_or_false), &failed),
+            None,
+            "a failed attempt cannot seed a descendant's reasoning configuration"
         );
 
         let persisted = LogicalTurn::new(

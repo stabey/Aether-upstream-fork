@@ -21,7 +21,6 @@ const CODEX_OPENAI_RESPONSES_UNSUPPORTED_BODY_FIELDS: &[&str] = &[
     "presence_penalty",
     "user",
     "metadata",
-    "prompt_cache_options",
     "prompt_cache_retention",
     "safety_identifier",
     "previous_response_id",
@@ -1327,6 +1326,45 @@ fn is_codex_responses_lite_static_additional_tools_item(value: &Value) -> bool {
         && value.get("tools").is_some_and(Value::is_array)
 }
 
+/// The CLI repeats its Lite selection on each WebSocket response.create.
+pub fn codex_responses_lite_metadata_asserted(metadata: &Value) -> bool {
+    metadata
+        .get("ws_request_header_x_openai_internal_codex_responses_lite")
+        .and_then(Value::as_str)
+        .is_some_and(|flag| flag.trim().eq_ignore_ascii_case("true"))
+}
+
+/// A Guardian replay carries deferred namespaces at the top level so Responses
+/// can decrypt old function calls. Moving them to additional_tools would make
+/// them available for execution and overwrite the reviewer's actual tools.
+fn codex_responses_lite_has_replay_tools(body: &serde_json::Map<String, Value>) -> bool {
+    let Some(tools) = body.get("tools").and_then(Value::as_array) else {
+        return false;
+    };
+    !tools.is_empty()
+        && tools.iter().all(|tool| {
+            tool.get("type").and_then(Value::as_str) == Some("namespace")
+                && tool
+                    .get("tools")
+                    .and_then(Value::as_array)
+                    .is_some_and(|members| {
+                        members.iter().all(|member| {
+                            member.get("type").and_then(Value::as_str) == Some("function")
+                                && member.get("defer_loading").and_then(Value::as_bool)
+                                    == Some(true)
+                        })
+                    })
+        })
+        && body
+            .get("input")
+            .and_then(Value::as_array)
+            .is_some_and(|input| {
+                input
+                    .iter()
+                    .any(is_codex_responses_lite_static_additional_tools_item)
+            })
+}
+
 fn codex_tool_type_accepts_top_level_name(tool_type: &str) -> bool {
     matches!(tool_type, "function" | "custom" | "namespace")
 }
@@ -1457,15 +1495,20 @@ fn apply_codex_responses_lite_body_contract(
         return;
     }
 
-    let top_level_tools = body_object
-        .remove("tools")
-        .and_then(|tools| tools.as_array().cloned())
-        .map(|tools| {
-            tools
-                .into_iter()
-                .filter(codex_responses_lite_tool_is_client_executed)
-                .collect::<Vec<_>>()
-        });
+    let native_lite_frame = body_object
+        .get("client_metadata")
+        .is_some_and(codex_responses_lite_metadata_asserted);
+    let top_level_tools = if codex_responses_lite_has_replay_tools(body_object) {
+        None
+    } else {
+        body_object.remove("tools").and_then(|tools| match tools {
+            Value::Array(mut tools) => {
+                tools.retain(codex_responses_lite_tool_is_client_executed);
+                Some(tools)
+            }
+            _ => None,
+        })
+    };
     let top_level_instructions = body_object
         .remove("instructions")
         .and_then(|instructions| instructions.as_str().map(ToOwned::to_owned))
@@ -1481,7 +1524,7 @@ fn apply_codex_responses_lite_body_contract(
     // would permanently append another copy on every tool round-trip. Keep
     // the Lite wire requirements below, but do not synthesize static config
     // for a continuation.
-    if websocket_continuation {
+    if websocket_continuation && !native_lite_frame {
         // A few compatible clients send the already-normalized Lite prefix
         // instead of top-level fields. It is still inherited through
         // `previous_response_id`, so remove every repeated leading prefix
@@ -1503,50 +1546,51 @@ fn apply_codex_responses_lite_body_contract(
         if repeated_prefix_len > 0 {
             input.drain(..repeated_prefix_len);
         }
-        for item in input.iter_mut() {
-            strip_codex_responses_lite_image_details(item);
-        }
-        body_object.insert("parallel_tool_calls".to_string(), json!(false));
-        return;
     }
-
-    let existing_additional_tools = input
-        .iter()
-        .position(is_codex_responses_lite_additional_tools_item)
-        .map(|index| input.remove(index));
-    let mut additional_tools = existing_additional_tools.unwrap_or_else(|| {
-        json!({
-            "type": "additional_tools",
-            "role": "developer",
-            "tools": [],
-        })
-    });
-    if let Some(tools) = top_level_tools {
-        if let Some(object) = additional_tools.as_object_mut() {
-            object.insert("tools".to_string(), Value::Array(tools));
-        }
-    }
-    retain_codex_client_executed_tools(&mut additional_tools);
-    input.insert(0, additional_tools);
-
-    if let Some(instructions) = top_level_instructions {
-        if input
-            .get(1)
-            .is_some_and(is_codex_responses_lite_instruction_item)
+    // Native Lite input is already ordered, including incremental declarations
+    // between turns and an empty generate=false warmup. Only synthesize a
+    // prefix when adapting top-level configuration from a compatible client.
+    if !websocket_continuation && (top_level_tools.is_some() || top_level_instructions.is_some()) {
+        if !input
+            .first()
+            .is_some_and(is_codex_responses_lite_static_additional_tools_item)
         {
-            input.remove(1);
+            input.insert(
+                0,
+                json!({
+                    "type": "additional_tools",
+                    "role": "developer",
+                    "tools": [],
+                }),
+            );
         }
-        input.insert(
-            1,
-            json!({
-                "type": "message",
-                "role": "developer",
-                "content": [{
-                    "type": "input_text",
-                    "text": instructions,
-                }],
-            }),
-        );
+        if let Some(tools) = top_level_tools.filter(|tools| !tools.is_empty()) {
+            input[0]["tools"] = Value::Array(tools);
+        }
+        if let Some(instructions) = top_level_instructions {
+            if !input.get(1).is_some_and(|item| {
+                is_codex_responses_lite_instruction_item(item)
+                    && item["content"][0]["text"] == instructions
+            }) {
+                input.insert(
+                    1,
+                    json!({
+                        "type": "message",
+                        "role": "developer",
+                        "content": [{
+                            "type": "input_text",
+                            "text": instructions,
+                        }],
+                    }),
+                );
+            }
+        }
+    }
+    if let Some(prefix) = input
+        .first_mut()
+        .filter(|item| is_codex_responses_lite_additional_tools_item(item))
+    {
+        retain_codex_client_executed_tools(prefix);
     }
 
     for item in input
@@ -2035,6 +2079,33 @@ fn apply_codex_openai_responses_special_body_edits_with_source_model_and_capabil
         .filter(|model| !model.is_empty())
         .unwrap_or(provider_model)
         .to_string();
+    // Codex accepts a per-turn TTL. Project only that field, leaving
+    // public API caching modes and unsupported models out of this path.
+    if body_object.contains_key("prompt_cache_options")
+        && !body_rules_handle_path(body_rules, "prompt_cache_options")
+    {
+        let options = body_object.remove("prompt_cache_options");
+        let ttl = options
+            .as_ref()
+            .and_then(|options| options.get("ttl"))
+            .and_then(Value::as_str)
+            .filter(|ttl| aether_api_metadata::openai_prompt_cache_ttl_minutes(ttl).is_some());
+        if let Some(ttl) = ttl {
+            let identity = aether_api_metadata::openai_model_capability_identity(
+                &effective_provider_model,
+                source_model,
+            );
+            if !is_openai_responses_compact_request(provider_api_format)
+                && (crate::openai_model_supports_prompt_cache_options(&identity)
+                    || aether_api_metadata::openai_model_capability_is_opaque(
+                        &effective_provider_model,
+                        source_model,
+                    ))
+            {
+                body_object.insert("prompt_cache_options".into(), json!({"ttl": ttl}));
+            }
+        }
+    }
     let bundled_capabilities;
     let capabilities = if effective_provider_model == CODEX_OPENAI_IMAGE_INTERNAL_MODEL {
         bundled_capabilities = resolve_codex_responses_model_capabilities_for_request(
@@ -3599,6 +3670,32 @@ mod tests {
     }
 
     #[test]
+    fn omp_web_search_function_replay_keeps_the_client_call_and_output() {
+        let mut body = json!({
+            "model": "gpt-6.3-astra",
+            "tools": [{"type": "function", "name": "web_search", "parameters": {"type": "object"}}],
+            "tool_choice": {"type": "function", "name": "web_search"},
+            "input": [
+                {"type": "function_call", "name": "web_search", "call_id": "call_1", "arguments": "{}"},
+                {"type": "function_call_output", "call_id": "call_1", "output": "Search result"}
+            ]
+        });
+        let client = body.clone();
+        apply_codex_openai_responses_special_body_edits(
+            &mut body,
+            "codex",
+            "openai:responses",
+            None,
+            None,
+        );
+        // Only a hosted web_search_call needs a replay declaration. The
+        // same-named OMP function has already returned its own result.
+        assert_eq!(body["tools"], client["tools"]);
+        assert_eq!(body["tool_choice"], client["tool_choice"]);
+        assert_eq!(body["input"], client["input"]);
+    }
+
+    #[test]
     fn codex_responses_body_edits_declare_web_search_for_replayed_calls() {
         let web_search_call = json!({
             "type": "web_search_call",
@@ -3942,6 +4039,56 @@ mod tests {
 
         assert_eq!(provider_request_body["store"], true);
         assert_eq!(provider_request_body["input"][0]["id"], "msg-1");
+    }
+
+    #[test]
+    fn codex_responses_lite_keeps_incremental_tools_in_history_during_compaction() {
+        let input = json!([
+            {"type":"message","id":"msg_base","role":"developer","content":[
+                {"type":"input_text","text":"Use the available tools."}
+            ]},
+            {"type":"message","id":"msg_question","role":"user","content":"Look up the result."},
+            {"type":"additional_tools","id":"at_later","role":"developer","tools":[
+                {"type":"function","name":"lookup","parameters":{"type":"object"}}
+            ]},
+            {"type":"compaction_trigger"}
+        ]);
+        let mut body = json!({"model":"gpt-6.3-astra","input":input});
+        apply_client_lite_body_edits(&mut body, "openai:responses");
+        assert_eq!(body["input"], input);
+        assert!(body.get("tools").is_none());
+        assert_eq!(body["reasoning"]["context"], "all_turns");
+        assert_eq!(body["parallel_tool_calls"], false);
+    }
+
+    #[test]
+    fn codex_responses_lite_keeps_guardian_replay_tools_deferred() {
+        let replay = json!([{
+            "type":"namespace","name":"mcp_server","tools":[
+                {"type":"function","name":"lookup","defer_loading":true,"parameters":{"type":"object"}}
+            ]
+        }]);
+        let input = json!([
+            {"type":"additional_tools","id":"at_review","role":"developer","tools":[
+                {"type":"function","name":"review","parameters":{"type":"object"}}
+            ]},
+            {"type":"function_call","call_id":"call_1","namespace":"mcp_server","name":"lookup",
+                "arguments":"{}","encrypted_function_args":["opaque"]},
+            {"type":"function_call_output","call_id":"call_1","output":"result"}
+        ]);
+        let mut body = json!({
+            "model":"gpt-6.3-astra","input":input,"tools":replay,
+            "include":["output.encrypted_content"]
+        });
+        for _ in 0..2 {
+            apply_client_lite_body_edits(&mut body, "openai:responses");
+            assert_eq!(body["tools"], replay);
+            assert_eq!(body["input"], input);
+            assert_eq!(
+                body["include"],
+                json!(["reasoning.encrypted_content", "output.encrypted_content"])
+            );
+        }
     }
 
     #[test]

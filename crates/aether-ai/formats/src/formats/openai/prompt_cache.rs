@@ -127,11 +127,11 @@ fn validate_prompt_cache_options(
                 "prompt_cache_options.ttl must be a string",
             ));
         };
-        if raw != "30m" {
+        if aether_api_metadata::openai_prompt_cache_ttl_minutes(raw).is_none() {
             return Err(invalid_enum(
                 "prompt_cache_options.ttl",
                 raw,
-                "prompt_cache_options.ttl supports 30m",
+                "prompt_cache_options.ttl supports 30m or 12h",
             ));
         }
     }

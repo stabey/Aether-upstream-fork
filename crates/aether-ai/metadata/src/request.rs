@@ -2,6 +2,14 @@ use serde_json::Value;
 
 pub const UPSTREAM_IS_STREAM_KEY: &str = "upstream_is_stream";
 
+pub fn openai_prompt_cache_ttl_minutes(ttl: &str) -> Option<i64> {
+    match ttl {
+        "30m" => Some(30),
+        "12h" => Some(720),
+        _ => None,
+    }
+}
+
 pub fn resolve_openai_prompt_cache_ttl_minutes(
     provider_api_format: &str,
     provider_model: &str,
@@ -15,8 +23,8 @@ pub fn resolve_openai_prompt_cache_ttl_minutes(
         .and_then(Value::as_object)
         .and_then(|options| options.get("ttl"))
         .and_then(Value::as_str);
-    if explicit_ttl == Some("30m") {
-        return Some(30);
+    if let Some(minutes) = explicit_ttl.and_then(openai_prompt_cache_ttl_minutes) {
+        return Some(minutes);
     }
 
     let capability_model =

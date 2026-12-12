@@ -7,7 +7,8 @@ use aether_data_contracts::repository::usage::{
     LIVE_SESSION_METADATA_KEY, ROUTING_GROUP_BILLING_MULTIPLIER_METADATA_KEY,
     ROUTING_GROUP_ID_METADATA_KEY, ROUTING_GROUP_NAME_METADATA_KEY, USAGE_AVAILABLE_METADATA_KEY,
     USAGE_PRICING_AVAILABLE_METADATA_KEY, WEBSOCKET_MODE_METADATA_KEY,
-    WEBSOCKET_TRANSPORT_METADATA_KEY,
+    WEBSOCKET_TRANSPORT_METADATA_KEY, WS_PROVIDER_EFFORT_METADATA_KEY,
+    WS_REQUESTED_EFFORT_METADATA_KEY,
 };
 use aether_data_contracts::DataLayerError;
 use serde_json::{json, Map, Value};
@@ -2423,6 +2424,16 @@ fn build_runtime_request_metadata_seed_from_parts(
             WEBSOCKET_MODE_METADATA_KEY.to_string(),
             Value::Bool(websocket_mode),
         );
+        if websocket_mode {
+            for key in [
+                WS_REQUESTED_EFFORT_METADATA_KEY,
+                WS_PROVIDER_EFFORT_METADATA_KEY,
+            ] {
+                if let Some(effort) = context_string(context, key) {
+                    metadata.insert(key.to_string(), Value::String(effort));
+                }
+            }
+        }
     }
     if let Some(websocket_transport) = context_string(context, WEBSOCKET_TRANSPORT_METADATA_KEY) {
         metadata.insert(
@@ -4105,6 +4116,8 @@ mod tests {
                     },
                     "websocket_mode": true,
                     "websocket_transport": "responses",
+                    "websocket_requested_reasoning_effort":"ultra",
+                    "websocket_provider_reasoning_effort":"xhigh",
                     "original_request_body": {"messages": [{"content": "omit me"}]},
                     "provider_request_body": {
                         "input": [{"type": "compaction_trigger"}]
@@ -4138,6 +4151,8 @@ mod tests {
                 .multiplier(),
             0.0
         );
+        assert_eq!(metadata["requested_reasoning_effort"], "ultra");
+        assert_eq!(metadata["provider_reasoning_effort"], "xhigh");
         assert_eq!(
             record
                 .request_metadata

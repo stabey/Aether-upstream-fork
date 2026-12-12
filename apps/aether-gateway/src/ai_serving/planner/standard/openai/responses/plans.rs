@@ -78,6 +78,7 @@ pub(super) async fn build_local_sync_attempt_source<'a>(
     let effective_body_json = input.effective_body_json(body_json).clone();
     let (candidates, candidate_count) = build_local_openai_responses_candidate_attempt_source(
         state,
+        parts,
         trace_id,
         &input,
         &effective_body_json,
@@ -135,6 +136,7 @@ pub(super) async fn build_local_stream_attempt_source<'a>(
     let effective_body_json = input.effective_body_json(body_json).clone();
     let (candidates, candidate_count) = build_local_openai_responses_candidate_attempt_source(
         state,
+        parts,
         trace_id,
         &input,
         &effective_body_json,
@@ -367,7 +369,7 @@ pub(super) async fn build_local_sync_plan_and_reports(
     );
 
     let (mut source, candidate_count) = build_local_openai_responses_candidate_attempt_source(
-        state, trace_id, &input, body_json, spec,
+        state, parts, trace_id, &input, body_json, spec,
     )
     .await?;
     apply_local_runtime_candidate_evaluation_progress(state, trace_id, candidate_count);
@@ -439,7 +441,7 @@ pub(super) async fn build_local_stream_plan_and_reports(
     );
 
     let (mut source, candidate_count) = build_local_openai_responses_candidate_attempt_source(
-        state, trace_id, &input, body_json, spec,
+        state, parts, trace_id, &input, body_json, spec,
     )
     .await?;
     apply_local_runtime_candidate_evaluation_progress(state, trace_id, candidate_count);

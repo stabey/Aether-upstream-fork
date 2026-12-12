@@ -128,7 +128,12 @@ fn extract_body_thinking_effort(
             };
         }
         "openai:chat" => body.get("reasoning_effort"),
-        "openai:responses" => body.get("reasoning").and_then(|v| v.get("effort")),
+        "openai:responses" => {
+            if let Some(effort) = crate::ai_serving::openai_reasoning_effort_update(body) {
+                return RequestThinkingEffort::parse_explicit(effort);
+            }
+            body.get("reasoning").and_then(|v| v.get("effort"))
+        }
         "claude:messages" => {
             if body.pointer("/thinking/type").and_then(Value::as_str) == Some("disabled") {
                 return None;
@@ -148,13 +153,47 @@ fn extract_body_thinking_effort(
     }
 }
 
+pub(crate) fn request_routing_efforts(
+    policy: &ModelDirectivePolicySnapshot,
+    client_format: &str,
+    requested_model: &str,
+    body: &Value,
+    inherited: Option<&crate::ai_serving::InheritedReasoningEffort>,
+) -> (Option<RequestThinkingEffort>, Option<ArgonLevel>) {
+    if let Some(inherited) =
+        inherited.filter(|_| crate::ai_serving::openai_can_inherit_reasoning_effort(body))
+    {
+        let effort = RequestThinkingEffort::parse_explicit(
+            crate::ai_serving::openai_normalize_reasoning_effort(&inherited.0, requested_model),
+        );
+        let level = effort
+            .as_ref()
+            .filter(|_| enabled())
+            .and_then(|v| v.argon_level(true));
+        return (effort, level);
+    }
+    (
+        request_thinking_effort(policy, client_format, requested_model, body),
+        request_level(enabled(), policy, client_format, requested_model, body),
+    )
+}
+
 pub(crate) fn request_thinking_effort(
     policy: &ModelDirectivePolicySnapshot,
     client_format: &str,
     requested_model: &str,
     body: &Value,
 ) -> Option<RequestThinkingEffort> {
-    let normalized_format = aether_ai_formats::normalize_api_format_alias(client_format);
+    let normalized_format = crate::ai_serving::normalize_api_format_alias(client_format);
+    // An in-band change overrides the initial effort, including a baseline
+    // selected by a model suffix. The original input is sent unchanged.
+    if normalized_format == "openai:responses" {
+        if let Some(effort) = crate::ai_serving::openai_reasoning_effort_update(body) {
+            return RequestThinkingEffort::parse_explicit(
+                crate::ai_serving::openai_normalize_reasoning_effort(effort, requested_model),
+            );
+        }
+    }
     // Preserve format-native directive effort (including xhigh/max/minimal) before
     // falling back to Gemini/Argon directive resolution.
     let client_directive = policy.resolve_reasoning(&normalized_format, Some(requested_model));
@@ -183,7 +222,7 @@ pub(crate) fn request_thinking_effort(
         Ok(None) => {}
     }
     if normalized_format == "openai:responses"
-        && aether_ai_formats::openai_persistent_reasoning(body, requested_model)
+        && crate::ai_serving::openai_persistent_reasoning(body, requested_model)
     {
         return Some(RequestThinkingEffort::Explicit("persistent".to_string()));
     }
@@ -209,7 +248,7 @@ pub(crate) fn request_level(
         Err(_) => return None,
         Ok(None) => {}
     }
-    let normalized_format = aether_ai_formats::normalize_api_format_alias(client_format);
+    let normalized_format = crate::ai_serving::normalize_api_format_alias(client_format);
     extract_body_thinking_effort(&normalized_format, body)?.argon_level(true)
 }
 
@@ -232,7 +271,7 @@ fn gemini_effort_unspecified(body: &Value) -> bool {
 }
 
 pub(crate) fn variant_level(model: &str) -> Option<ArgonLevel> {
-    if !aether_ai_formats::gemini_model_uses_thinking_level(model) {
+    if !crate::ai_serving::gemini_model_uses_thinking_level(model) {
         return None;
     }
     let normalized = model.trim().to_ascii_lowercase();
@@ -308,7 +347,7 @@ pub(crate) fn configured_argon(
     operation: Option<&str>,
 ) -> bool {
     if !row.provider_type.eq_ignore_ascii_case("antigravity")
-        || aether_ai_formats::normalize_api_format_alias(format) != "gemini:generate_content"
+        || crate::ai_serving::normalize_api_format_alias(format) != "gemini:generate_content"
     {
         return false;
     }
@@ -556,6 +595,52 @@ mod tests {
     }
 
     #[test]
+    fn responses_effort_tracks_updates_without_rewriting_the_prefix() {
+        let policy = ModelDirectivePolicySnapshot::default();
+        let mut body = json!({"reasoning":{"effort":"low"},"input":[]});
+        for (item, expected) in [
+            (
+                json!({"type":"message","role":"user","content":"hello"}),
+                "low",
+            ),
+            (
+                json!({"type":"configuration_update","reasoning":{"effort":"high"}}),
+                "high",
+            ),
+            (
+                json!({"type":"configuration_update","text":{"format":{"type":"text"}}}),
+                "high",
+            ),
+            (
+                json!({"type":"configuration_update","reasoning":{"effort":"disabled"}}),
+                "persistent",
+            ),
+            (
+                json!({"type":"configuration_update","reasoning":{"effort":"max"}}),
+                "max",
+            ),
+            (json!({"type":"compaction_trigger"}), "max"),
+            (
+                json!({"type":"compaction","encrypted_content":"opaque"}),
+                "low",
+            ),
+        ] {
+            body["input"].as_array_mut().unwrap().push(item);
+            let effort =
+                request_thinking_effort(&policy, "openai:responses", "gpt-6.3-astra", &body);
+            assert_eq!(
+                effort.as_ref().map(RequestThinkingEffort::as_str),
+                Some(expected)
+            );
+        }
+        assert_eq!(body["reasoning"]["effort"], "low");
+        assert_eq!(
+            request_level(true, &policy, "openai:responses", "gpt-6.3-astra", &body),
+            Some(ArgonLevel::Low)
+        );
+    }
+
+    #[test]
     fn argon_explicit_levels_match_converted_bodies_for_both_provider_forms() {
         let policy = ModelDirectivePolicySnapshot::default();
         for level in [ArgonLevel::Low, ArgonLevel::Medium, ArgonLevel::High] {
@@ -566,11 +651,11 @@ mod tests {
                 );
                 // Antigravity chooses a suffixed ID; Vertex keeps its mapped ID.
                 for mapped_model in [level.model(), "gemini-4-argon".to_string()] {
-                    let output = aether_ai_formats::convert_request(
+                    let output = crate::ai_serving::convert_request(
                         format,
                         "gemini:generate_content",
                         &body,
-                        &aether_ai_formats::FormatContext::default()
+                        &crate::ai_serving::FormatContext::default()
                             .with_mapped_model(&mapped_model),
                     )
                     .unwrap();

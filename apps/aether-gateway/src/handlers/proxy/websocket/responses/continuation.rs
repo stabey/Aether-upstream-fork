@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::binding::UpstreamBindingIdentity;
+use super::reasoning::ContinuationReasoning;
 use super::request::{ResponsesLiteStaticConfig, MAX_RESPONSES_WEBSOCKET_RESPONSE_ID_BYTES};
 use crate::ai_serving::{ResponsesWebSocketBodyNormalization, ResponsesWebSocketPinnedCandidate};
 use crate::orchestration::ResponsesWebSocketAdapter;
@@ -100,6 +101,8 @@ pub(super) struct ResponsesWebSocketContinuationRecord {
     has_connection_local_redaction: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     responses_lite_static_config: Option<ResponsesLiteStaticConfig>,
+    #[serde(default, skip_serializing_if = "ContinuationReasoning::is_empty")]
+    pub(super) reasoning_updates: ContinuationReasoning,
 }
 
 impl ResponsesWebSocketContinuationRecord {
@@ -111,6 +114,7 @@ impl ResponsesWebSocketContinuationRecord {
         normalization: &ResponsesWebSocketBodyNormalization,
         has_connection_local_redaction: bool,
         responses_lite_static_config: Option<ResponsesLiteStaticConfig>,
+        reasoning_updates: ContinuationReasoning,
     ) -> Result<Self, ResponsesWebSocketContinuationRegistryError> {
         let record = Self {
             schema_version: CONTINUATION_RECORD_SCHEMA_VERSION,
@@ -130,6 +134,7 @@ impl ResponsesWebSocketContinuationRecord {
             ),
             has_connection_local_redaction,
             responses_lite_static_config,
+            reasoning_updates,
         };
         record.validate()?;
         Ok(record)
@@ -486,6 +491,7 @@ mod tests {
             deepseek_opaque_reasoning_replay: false,
             xai_encrypted_reasoning_replay: false,
             has_connection_local_redaction: false,
+            reasoning_updates: ContinuationReasoning::default(),
             responses_lite_static_config: Some(ResponsesLiteStaticConfig::from_response_create(
                 &json!({
                     "tools": [{"type": "function", "name": "lookup"}],
@@ -499,7 +505,17 @@ mod tests {
     async fn same_principal_gets_the_exact_pinned_candidate_and_other_principals_miss() {
         let runtime = runtime_state();
         let registry = ResponsesWebSocketContinuationRegistry::new(&runtime);
-        let expected = record();
+        let mut expected = record();
+        let event = json!({"model":"public-model","input":[
+            {"type":"configuration_update","reasoning":{"effort":"high"}}
+        ]});
+        expected.reasoning_updates = ContinuationReasoning::for_turn(
+            &http::Request::new(()).into_parts().0,
+            &event,
+            &event,
+            &mut json!({}),
+        );
+        assert!(!expected.reasoning_updates.is_empty());
         registry
             .register(USER_ID, API_KEY_ID, RESPONSE_ID, &expected)
             .await
@@ -802,6 +818,7 @@ mod tests {
             &normalization,
             false,
             None,
+            ContinuationReasoning::default(),
         )
         .expect("continuation record");
 

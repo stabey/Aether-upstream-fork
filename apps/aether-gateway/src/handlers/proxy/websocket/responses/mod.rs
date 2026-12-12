@@ -15,11 +15,13 @@ mod connection;
 mod continuation;
 mod control;
 mod frame;
+mod interrupt;
 mod lifecycle;
 mod observation;
 mod ownership;
 mod plan_admission;
 mod quota;
+mod reasoning;
 mod redaction;
 mod relay_policy;
 mod request;
@@ -37,7 +39,7 @@ use std::net::SocketAddr;
 use axum::body::Body;
 use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{ConnectInfo, State};
-use axum::http::{HeaderMap, Response, Uri};
+use axum::http::{HeaderMap, HeaderValue, Response, StatusCode, Uri};
 
 use crate::handlers::proxy::websocket::ingress::{
     upgrade_authenticated_ai_websocket, WebSocketIngressSpec,
@@ -52,7 +54,7 @@ pub(crate) async fn responses_websocket(
     headers: HeaderMap,
     uri: Uri,
 ) -> Result<Response<Body>, GatewayError> {
-    upgrade_authenticated_ai_websocket(
+    let mut response = upgrade_authenticated_ai_websocket(
         state,
         remote_addr,
         ws,
@@ -62,7 +64,19 @@ pub(crate) async fn responses_websocket(
         RESPONSES_WEBSOCKET_INGRESS_SPEC,
         session::run_responses_websocket,
     )
-    .await
+    .await?;
+    // Codex checks this before writing a large response.create. The provider
+    // is selected after the upgrade, so advertise the gateway's own limit.
+    if matches!(
+        response.status(),
+        StatusCode::SWITCHING_PROTOCOLS | StatusCode::OK
+    ) {
+        response.headers_mut().insert(
+            "x-codex-websocket-max-message-bytes",
+            HeaderValue::from(RESPONSES_WEBSOCKET_SESSION_LIMITS.max_message_size),
+        );
+    }
+    Ok(response)
 }
 
 const RESPONSES_WEBSOCKET_INGRESS_SPEC: WebSocketIngressSpec = WebSocketIngressSpec {

@@ -287,6 +287,7 @@ pub(crate) async fn materialize_local_openai_responses_candidate_attempts(
 
 pub(crate) async fn build_local_openai_responses_candidate_attempt_source<'a>(
     state: &'a AppState,
+    parts: &http::request::Parts,
     trace_id: &str,
     input: &LocalOpenAiResponsesDecisionInput,
     body_json: &serde_json::Value,
@@ -320,6 +321,9 @@ pub(crate) async fn build_local_openai_responses_candidate_attempt_source<'a>(
             spec_metadata.api_format,
             &input.requested_model,
             input.effective_body_json(body_json),
+            parts
+                .extensions
+                .get::<crate::ai_serving::InheritedReasoningEffort>(),
             request_operation,
             spec_metadata.require_streaming,
             &input.auth_snapshot,

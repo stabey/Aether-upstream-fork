@@ -1,5 +1,15 @@
 use super::*;
 
+// Passthrough selects candidates lazily, including their request effort scope.
+// The other families still have an eager materialization path.
+fn candidate_materialization_adapter(path: &str) -> &'static str {
+    if path.ends_with("/passthrough/provider/family/candidates.rs") {
+        "build_lazy_requested_model_execution_candidate_attempt_source_with_serving("
+    } else {
+        "materialize_local_execution_candidates_with_serving("
+    }
+}
+
 #[test]
 fn specialized_decisions_embed_provider_failover_policy_in_report_context() {
     for path in [
@@ -443,7 +453,7 @@ fn ai_serving_crate_owns_attempt_loop_without_gateway_runtime_deps() {
     ] {
         let source = read_workspace_file(path);
         assert!(
-            source.contains("materialize_local_execution_candidates_with_serving("),
+            source.contains(candidate_materialization_adapter(path)),
             "{path} should delegate local candidate materialization through the serving port adapter"
         );
         for forbidden in [
@@ -1796,7 +1806,7 @@ fn ai_serving_candidate_materialization_owns_affinity_and_candidate_runtime_pers
     ] {
         let source = read_workspace_file(path);
         assert!(
-            source.contains("materialize_local_execution_candidates_with_serving("),
+            source.contains(candidate_materialization_adapter(path)),
             "{path} should route candidate materialization through the serving port adapter"
         );
         for forbidden in [
@@ -5021,7 +5031,7 @@ fn retired_api_format_occurrences_are_whitelisted() {
         "apps/aether-gateway/src/handlers/admin/provider/write/normalize.rs",
         "apps/aether-gateway/src/handlers/admin/request/system/import.rs",
         "apps/aether-gateway/src/tests/control/admin/system_import.rs",
-        "crates/aether-ai/formats/src/formats/id.rs",
+        "crates/aether-ai/metadata/src/id.rs",
         "crates/aether-ai/formats/src/formats/matrix.rs",
         "crates/aether-ai/formats/src/formats/registry.rs",
         "crates/aether-data/runtime/src/migrate.rs",
@@ -5029,8 +5039,8 @@ fn retired_api_format_occurrences_are_whitelisted() {
         "crates/aether-data/runtime/src/lifecycle/migrate/tests/policy_nulls.rs",
         "crates/aether-usage/runtime/src/report.rs",
         "frontend/src/api/endpoints/types/__tests__/api-format.spec.ts",
-        "frontend/src/views/admin/module-management/modelDirectivesConfig.ts",
-        "frontend/src/views/admin/module-management/__tests__/modelDirectivesConfig.spec.ts",
+        "frontend/src/features/model-directives/modelDirectivesConfig.ts",
+        "frontend/src/features/model-directives/__tests__/modelDirectivesConfig.spec.ts",
     ];
     let allowed = allowed_paths
         .into_iter()

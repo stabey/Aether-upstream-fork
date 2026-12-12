@@ -1595,6 +1595,7 @@ mod tests {
         let response = json!({"models": [{
             "slug":model,"visibility":"list","default_reasoning_level":"medium",
             "supported_reasoning_levels":[{"effort":"max"},{"effort":"ultra"},{"effort":"persistent"}],
+            "supports_reasoning_effort_updates":false,
             "model_messages":{"persistent_instructions":"upstream instructions"},
             "service_tiers":[{"id":"priority"}]
         }]});
@@ -1607,12 +1608,19 @@ mod tests {
         )
         .unwrap();
         assert_eq!(projected["slug"], "alias");
+        // A per-account veto must survive aliasing even if the bundled
+        // 6.3 card advertises mid-conversation effort updates.
+        assert_eq!(projected["supports_reasoning_effort_updates"], false);
         assert_eq!(
             projected["model_messages"],
             response["models"][0]["model_messages"]
         );
         let metadata =
             super::model_catalog_upstream_metadata("codex", &page.cached_models).unwrap();
+        assert_eq!(
+            metadata["codex_models"]["cards"][model]["supports_reasoning_effort_updates"],
+            false
+        );
         let capabilities = aether_ai_formats::resolve_codex_responses_model_capabilities(
             model,
             model,

@@ -21,6 +21,8 @@ use aether_data_contracts::repository::provider_catalog::{
 };
 use sha2::{Digest, Sha256};
 
+mod clients;
+
 const SEARCH_SYNC_TEST_STACK_BYTES: usize = 16 * 1024 * 1024;
 
 fn run_search_sync_test<F, Fut>(test_name: &'static str, make_future: F)

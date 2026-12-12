@@ -213,6 +213,18 @@ pub fn sanitize_usage_request_metadata_object(source: &Map<String, Value>) -> Op
     ] {
         insert_known_string(source, &mut target, key, sanitize_reasoning_effort);
     }
+    if target
+        .get(WEBSOCKET_MODE_METADATA_KEY)
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        for key in [
+            super::WS_REQUESTED_EFFORT_METADATA_KEY,
+            super::WS_PROVIDER_EFFORT_METADATA_KEY,
+        ] {
+            insert_known_string(source, &mut target, key, sanitize_reasoning_effort);
+        }
+    }
     for key in [
         PROVIDER_SERVICE_TIER_METADATA_KEY,
         PROVIDER_ACTUAL_SERVICE_TIER_METADATA_KEY,

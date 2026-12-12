@@ -44,7 +44,7 @@ impl CodexClientProfile {
                 version,
                 OS_INFO.os_type(),
                 OS_INFO.version(),
-                OS_INFO.architecture().unwrap_or(std::env::consts::ARCH),
+                OS_INFO.architecture().unwrap_or("unknown"),
             )
             .chars()
             .map(|ch| if matches!(ch, ' '..='~') { ch } else { '_' })
@@ -57,7 +57,7 @@ impl CodexClientProfile {
 impl Default for CodexClientProfile {
     fn default() -> Self {
         // 最新已核验稳定版本；后台版本刷新继续作为版本真源。
-        Self::cli("0.177.1").expect("built-in Codex CLI profile must be valid")
+        Self::cli("0.177.3").expect("built-in Codex CLI profile must be valid")
     }
 }
 
@@ -109,9 +109,7 @@ mod tests {
         assert_eq!(profile.originator, "codex_cli_rs");
         assert!(profile.user_agent.starts_with("codex_cli_rs/0.200.1 ("));
         assert!(profile.user_agent.ends_with(") unknown"));
-        let architecture = super::OS_INFO
-            .architecture()
-            .unwrap_or(std::env::consts::ARCH);
+        let architecture = super::OS_INFO.architecture().unwrap_or("unknown");
         assert!(profile.user_agent.contains(&format!("; {architecture})")));
     }
 

@@ -9,6 +9,7 @@ use tokio::task::JoinHandle;
 
 use super::adapter::{ResponsesWebSocketDrainDirective, ResponsesWebSocketProtocolAdapter};
 use super::binding::UpstreamBindingIdentity;
+use super::reasoning::ContinuationReasoning;
 use super::redaction::ResponsesWebSocketRedactionRestorer;
 use super::request::ResponsesLiteStaticConfig;
 use super::turn_state::ResponsesTurnState;
@@ -19,19 +20,18 @@ const MAX_CONNECTION_LOCAL_CONTINUATION_RESPONSE_IDS: usize = 1_024;
 
 #[derive(Debug, Default)]
 struct BoundedContinuationResponseIds {
-    ids: BTreeSet<String>,
+    ids: BTreeMap<String, ContinuationReasoning>,
     insertion_order: VecDeque<String>,
 }
 
 impl BoundedContinuationResponseIds {
-    fn contains(&self, response_id: &str) -> bool {
-        self.ids.contains(response_id)
-    }
-
-    fn remember(&mut self, response_id: &str) {
-        if !self.ids.insert(response_id.to_string()) {
+    fn remember(&mut self, response_id: &str, updates: ContinuationReasoning) {
+        let std::collections::btree_map::Entry::Vacant(entry) =
+            self.ids.entry(response_id.to_string())
+        else {
             return;
-        }
+        };
+        entry.insert(updates);
         self.insertion_order.push_back(response_id.to_string());
         while self.ids.len() > MAX_CONNECTION_LOCAL_CONTINUATION_RESPONSE_IDS {
             let Some(oldest) = self.insertion_order.pop_front() else {
@@ -42,7 +42,7 @@ impl BoundedContinuationResponseIds {
     }
 
     fn forget(&mut self, response_id: &str) {
-        if self.ids.remove(response_id) {
+        if self.ids.remove(response_id).is_some() {
             self.insertion_order
                 .retain(|remembered| remembered != response_id);
         }
@@ -71,15 +71,26 @@ pub(super) struct ContinuationResponseIds {
 
 impl ContinuationResponseIds {
     pub(super) fn contains(&self, response_id: &str) -> bool {
-        self.connection_local.contains(response_id) || self.persisted.contains(response_id)
+        self.reasoning(response_id).is_some()
     }
 
-    pub(super) fn remember_connection_local(&mut self, response_id: &str) {
-        self.connection_local.remember(response_id);
+    pub(super) fn reasoning(&self, response_id: &str) -> Option<&ContinuationReasoning> {
+        self.connection_local
+            .ids
+            .get(response_id)
+            .or_else(|| self.persisted.ids.get(response_id))
     }
 
-    pub(super) fn remember_persisted(&mut self, response_id: &str) {
-        self.persisted.remember(response_id);
+    pub(super) fn remember_connection_local(
+        &mut self,
+        response_id: &str,
+        updates: ContinuationReasoning,
+    ) {
+        self.connection_local.remember(response_id, updates);
+    }
+
+    pub(super) fn remember_persisted(&mut self, response_id: &str, updates: ContinuationReasoning) {
+        self.persisted.remember(response_id, updates);
     }
 
     pub(super) fn forget_connection_local(&mut self, response_id: &str) {
@@ -198,7 +209,7 @@ mod tests {
     fn continuation_ids_are_bounded_and_clear_with_the_chain() {
         let mut ids = ContinuationResponseIds::default();
         for index in 0..=MAX_CONNECTION_LOCAL_CONTINUATION_RESPONSE_IDS {
-            ids.remember_connection_local(format!("resp_{index}").as_str());
+            ids.remember_connection_local(format!("resp_{index}").as_str(), Default::default());
         }
 
         assert!(!ids.contains("resp_0"));
@@ -232,9 +243,9 @@ mod tests {
     #[test]
     fn local_eviction_keeps_only_registered_persisted_ownership() {
         let mut ids = ContinuationResponseIds::default();
-        ids.remember_connection_local("resp_store_false");
-        ids.remember_connection_local("resp_store_true");
-        ids.remember_persisted("resp_store_true");
+        ids.remember_connection_local("resp_store_false", Default::default());
+        ids.remember_connection_local("resp_store_true", Default::default());
+        ids.remember_persisted("resp_store_true", Default::default());
 
         ids.forget_connection_local("resp_store_false");
         ids.forget_connection_local("resp_store_true");

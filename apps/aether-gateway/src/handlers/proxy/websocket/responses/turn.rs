@@ -34,7 +34,9 @@ use tracing::warn;
 use super::adapter::ResponsesWebSocketProtocolAdapter;
 use super::admission::ResponsesWebSocketTurnAdmission;
 use super::frame::ParsedResponsesWebSocketFrame;
+use super::interrupt::InterruptTarget;
 use super::observation::ResponsesStructuredTerminalObserver;
+use super::reasoning::ContinuationReasoning;
 use super::settlement::attempt_facts_for_outcome;
 use crate::ai_serving::{build_openai_responses_stream_plan_from_decision, AiExecutionDecision};
 use crate::clock::current_unix_ms;
@@ -242,6 +244,8 @@ impl ResponsesWebSocketTurnOutcome {
 /// 与 [`super::turn_state::LogicalTurn`] 分工明确：logical turn 是客户端看到的
 /// 一轮请求（可能包含多个 attempt），attempt 只负责这一次上游执行的记账事实。
 pub(super) struct ResponsesProviderAttempt {
+    pub(super) interrupt_target: InterruptTarget,
+    pub(super) reasoning_updates: ContinuationReasoning,
     /// 记账三段（pending / started / terminal）由共享的 transport 中立生命周期负责。
     lifecycle: ExecutionAttemptLifecycle,
     started_at: Instant,
@@ -522,10 +526,19 @@ pub(super) async fn begin_unowned_responses_websocket_turn(
     state: &AppState,
     parts: &http::request::Parts,
     control_decision: &GatewayControlDecision,
-    decision: AiExecutionDecision,
+    mut decision: AiExecutionDecision,
     client_event: &Value,
     plan_usage_policy_snapshot: Option<PlanUsagePolicySnapshot>,
 ) -> Result<ResponsesProviderAttempt, GatewayError> {
+    let reasoning_updates = match (
+        decision.provider_request_body.as_ref(),
+        decision.report_context.as_mut(),
+    ) {
+        (Some(provider_event), Some(report)) => {
+            ContinuationReasoning::for_turn(parts, client_event, provider_event, report)
+        }
+        _ => ContinuationReasoning::default(),
+    };
     let planned_report_context = decision.report_context.clone();
     let attempt = match build_openai_responses_stream_plan_from_decision(
         parts,
@@ -726,6 +739,8 @@ pub(super) async fn begin_unowned_responses_websocket_turn(
     let plan_usage_cost_reservation = cost_reservation.map(|guard| guard.disarm());
 
     Ok(ResponsesProviderAttempt {
+        interrupt_target: InterruptTarget::default(),
+        reasoning_updates,
         lifecycle,
         started_at: Instant::now(),
         provider_request_started_at_unix_ms: current_unix_ms(),
@@ -1035,6 +1050,8 @@ impl ResponsesProviderAttempt {
         let events = frame.protocol_events();
         let mut report_context = self.lifecycle.take_report_context();
         for event in &events {
+            self.interrupt_target.observe(event);
+            self.reasoning_updates.observe_output(event);
             // 观测已经走结构化入口，但捕获仍然必须是 SSE 形状：usage runtime 按
             // `data:` 行解析被捕获的 body 判定终态。
             self.capture_sse_event(event);

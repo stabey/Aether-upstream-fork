@@ -12,11 +12,6 @@ pub(crate) use crate::ai_serving::{
     apply_codex_openai_special_headers,
 };
 
-/// `client_metadata` key Codex uses to repeat its WebSocket upgrade header on
-/// every `response.create`, so the Lite mode survives socket reuse.
-const CODEX_RESPONSES_LITE_CLIENT_METADATA_KEY: &str =
-    "ws_request_header_x_openai_internal_codex_responses_lite";
-
 fn is_true_flag(value: &str) -> bool {
     value.trim().eq_ignore_ascii_case("true")
 }
@@ -34,9 +29,7 @@ pub(crate) fn client_requests_codex_responses_lite(
         .is_some_and(is_true_flag)
         || client_body
             .and_then(|body| body.get("client_metadata"))
-            .and_then(|metadata| metadata.get(CODEX_RESPONSES_LITE_CLIENT_METADATA_KEY))
-            .and_then(Value::as_str)
-            .is_some_and(is_true_flag)
+            .is_some_and(crate::ai_serving::codex_responses_lite_metadata_asserted)
 }
 
 /// Returns whether an already planned provider request carries the Lite

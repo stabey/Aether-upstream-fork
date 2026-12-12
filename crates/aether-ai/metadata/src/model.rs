@@ -331,17 +331,73 @@ pub fn openai_model_resolves_to_gpt_6_3_astra(provider_model: &str, source_model
     ))
 }
 
-/// Codex sends its local Persistent preset as "disabled". Restrict this
-/// interpretation to Astra 6.3 so ordinary disabled thinking stays disabled.
-pub fn openai_persistent_reasoning(body: &serde_json::Value, model: &str) -> bool {
-    let Some(reasoning) = body.get("reasoning") else {
-        return false;
-    };
-    reasoning
+/// Resolve the last change to effort in the replayed prefix. Updates to
+/// text.format alone leave effort intact. A completed compaction starts a
+/// new prefix, whereas compaction_trigger is a request to compact this turn.
+fn openai_effort_change(body: &serde_json::Value) -> Option<Option<&str>> {
+    body.get("input")?
+        .as_array()?
+        .iter()
+        .rev()
+        .find_map(|item| match item.get("type")?.as_str()? {
+            "compaction" => Some(None),
+            "configuration_update" => item
+                .get("reasoning")?
+                .get("effort")?
+                .as_str()
+                .map(str::trim)
+                .filter(|effort| {
+                    !effort.is_empty()
+                        && effort.len() <= 64
+                        && effort
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+                })
+                .map(Some),
+            _ => None,
+        })
+}
+
+pub fn openai_reasoning_effort_update(body: &serde_json::Value) -> Option<&str> {
+    openai_effort_change(body).flatten()
+}
+
+pub fn openai_can_inherit_reasoning_effort(body: &serde_json::Value) -> bool {
+    openai_effort_change(body).is_none()
+}
+
+/// Codex resolves its local Persistent preset to "disabled" on Astra 6.3.
+/// This label is for routing and reporting only. Never send it upstream.
+pub fn openai_normalize_reasoning_effort<'a>(effort: &'a str, model: &str) -> &'a str {
+    if effort == "disabled" && is_gpt_6_3_astra(model) {
+        "persistent"
+    } else {
+        effort
+    }
+}
+
+/// Preserve the original top-level baseline and the exact input order on
+/// the wire. Only derived routing and usage facts should use this value.
+pub fn openai_effective_reasoning_effort<'a>(
+    body: &'a serde_json::Value,
+    model: &str,
+) -> Option<&'a str> {
+    if let Some(effort) = openai_reasoning_effort_update(body) {
+        return Some(openai_normalize_reasoning_effort(effort, model));
+    }
+    let reasoning = body.get("reasoning")?;
+    if reasoning
         .pointer("/experimental/persistent")
         .is_some_and(serde_json::Value::is_object)
-        || (reasoning.get("effort").and_then(serde_json::Value::as_str) == Some("disabled")
-            && is_gpt_6_3_astra(model))
+    {
+        return Some("persistent");
+    }
+    let effort = reasoning.get("effort")?.as_str()?;
+    Some(openai_normalize_reasoning_effort(effort, model))
+}
+
+pub fn openai_persistent_reasoning(body: &serde_json::Value, model: &str) -> bool {
+    openai_effective_reasoning_effort(body, model) == Some("persistent")
 }
 
 pub fn openai_model_supports_prompt_cache_options(model: &str) -> bool {

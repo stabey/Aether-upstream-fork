@@ -813,6 +813,7 @@ async fn run_static_codex_model_catalog_scenario() {
     let astra = &expected_models[0];
     assert_eq!(astra["slug"], "gpt-6.3-astra");
     assert_eq!(astra["minimal_client_version"], "0.177.0");
+    assert_eq!(astra["supports_reasoning_effort_updates"], true);
     assert!(astra["model_messages"]["persistent_instructions"].is_string());
     assert!(astra["supported_reasoning_levels"]
         .as_array()
@@ -849,6 +850,7 @@ async fn run_static_codex_model_catalog_scenario() {
         "",
         "?client_version=0.169.0",
         "?client_version=0.177.1",
+        "?client_version=0.177.3",
         "?client_version=0.1.0",
         "?client_version=9.999.999",
         "?client_version=desktop-preview",
@@ -1614,6 +1616,46 @@ async fn run_versioned_codex_model_cards_frontdoor_scenario() {
 
     gateway_handle.abort();
     execution_runtime_handle.abort();
+}
+
+#[test]
+fn codex_responses_websocket_advertises_the_gateway_message_limit_on_upgrade() {
+    super::run_frontdoor_async_test("codex-responses-websocket-limit", async {
+        const LIMIT: &str = "x-codex-websocket-max-message-bytes";
+        let auth = InMemoryAuthApiKeySnapshotRepository::seed(vec![(
+            Some(hash_api_key("sk-test-ws-limit")),
+            unrestricted_models_snapshot("key-ws-limit", "user-ws-limit"),
+        )]);
+        let state = AppState::new()
+            .expect("gateway should build")
+            .with_data_state_for_tests(GatewayDataState::with_auth_api_key_reader_for_tests(
+                Arc::new(auth),
+            ));
+        let (url, handle) = start_server(build_router_with_state(state)).await;
+        let url = format!("{}/v1/responses", url.replacen("http://", "ws://", 1));
+        let client = wreq::Client::new();
+        let rejected = client.websocket(&url).send().await.expect("rejection");
+        assert_ne!(rejected.status(), StatusCode::SWITCHING_PROTOCOLS);
+        assert!(!rejected.headers().contains_key(LIMIT));
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            http::header::AUTHORIZATION,
+            http::HeaderValue::from_static("Bearer sk-test-ws-limit"),
+        );
+        let accepted = client
+            .websocket(url)
+            .headers(headers)
+            .send()
+            .await
+            .expect("upgrade");
+        assert_eq!(accepted.status(), StatusCode::SWITCHING_PROTOCOLS);
+        assert_eq!(
+            accepted.headers()[LIMIT],
+            http::HeaderValue::from(16usize << 20)
+        );
+        handle.abort();
+    });
 }
 
 #[derive(Debug)]

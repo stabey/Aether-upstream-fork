@@ -178,12 +178,16 @@ pub(crate) use aether_ai_formats::api::{
     OPENAI_VIDEO_CREATE_SYNC_PLAN_KIND, OPENAI_VIDEO_DELETE_SYNC_PLAN_KIND,
     OPENAI_VIDEO_REMIX_SYNC_PLAN_KIND,
 };
+pub(crate) use aether_ai_formats::formats::shared::sse::SseRecordReader;
 pub(crate) use aether_ai_formats::{
     api_format_defaults_to_client_error_failover, api_format_defaults_to_non_stream,
-    api_format_permission_covers, codex_responses_lite_tool_is_client_executed,
+    api_format_permission_covers, codex_responses_lite_metadata_asserted,
+    codex_responses_lite_tool_is_client_executed, gemini_model_uses_thinking_level,
     intersect_api_format_allowed_lists, is_embedding_api_format, is_rerank_api_format,
-    normalize_openai_responses_message_item_ids, openai_responses_message_item_id,
-    openai_responses_request_operation, openai_responses_synthetic_reasoning_item_id,
+    normalize_openai_responses_message_item_ids, openai_can_inherit_reasoning_effort,
+    openai_normalize_reasoning_effort, openai_persistent_reasoning, openai_reasoning_effort_update,
+    openai_responses_message_item_id, openai_responses_request_operation,
+    openai_responses_synthetic_reasoning_item_id,
     strip_incompatible_openai_responses_reasoning_items,
     strip_incompatible_openai_responses_reasoning_items_with_policy, ApiOperation, ClientSurface,
     OPENAI_RESPONSES_OPERATION_COMPACT,

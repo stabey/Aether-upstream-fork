@@ -5,6 +5,8 @@ use serde_json::Value;
 
 pub const PROVIDER_REASONING_EFFORT_METADATA_KEY: &str = "provider_reasoning_effort";
 pub const REQUESTED_REASONING_EFFORT_METADATA_KEY: &str = "requested_reasoning_effort";
+pub const WS_REQUESTED_EFFORT_METADATA_KEY: &str = "websocket_requested_reasoning_effort";
+pub const WS_PROVIDER_EFFORT_METADATA_KEY: &str = "websocket_provider_reasoning_effort";
 pub const PROVIDER_SERVICE_TIER_METADATA_KEY: &str = "provider_service_tier";
 pub const PROVIDER_ACTUAL_SERVICE_TIER_METADATA_KEY: &str = "provider_actual_service_tier";
 pub const PROVIDER_RESPONSE_MODEL_METADATA_KEY: &str = "provider_response_model";
@@ -46,14 +48,17 @@ pub const REALTIME_SESSION_METADATA_KEY: &str = "realtime_session";
 pub fn extract_provider_reasoning_effort_from_body(value: Option<&Value>) -> Option<String> {
     let body = value?;
     let object = body.as_object()?;
-    if aether_api_metadata::openai_persistent_reasoning(
-        body,
-        object
-            .get("model")
-            .and_then(Value::as_str)
-            .unwrap_or_default(),
-    ) {
-        return Some("persistent".to_string());
+    let model = object
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if let Some(effort) = aether_api_metadata::openai_effective_reasoning_effort(body, model) {
+        if effort == "persistent"
+            || !object.contains_key("reasoning_effort")
+            || aether_api_metadata::openai_reasoning_effort_update(body).is_some()
+        {
+            return normalize_provider_reasoning_effort(effort);
+        }
     }
     object
         .get("reasoning_effort")
@@ -404,6 +409,28 @@ pub fn usage_body_capture_is_authoritative(
     })
 }
 
+/// A verified WS delta can omit the update that set this turn's effort.
+/// Use only the internal facts seeded from its parent, never a client field
+/// or the generic effort metadata left over from an earlier candidate.
+pub fn extract_usage_reasoning_effort(
+    body: Option<&Value>,
+    metadata: Option<&Value>,
+    ws_key: &str,
+) -> Option<String> {
+    if let Some(metadata) =
+        metadata.filter(|m| m.get(WEBSOCKET_MODE_METADATA_KEY) == Some(&Value::Bool(true)))
+    {
+        if let Some(effort) = metadata
+            .get(ws_key)
+            .and_then(Value::as_str)
+            .and_then(normalize_provider_reasoning_effort)
+        {
+            return Some(effort);
+        }
+    }
+    extract_provider_reasoning_effort_from_body(body)
+}
+
 fn resolve_reasoning_effort_from_request_capture(
     request_body: Option<&Value>,
     request_body_state: Option<UsageBodyCaptureState>,
@@ -411,7 +438,12 @@ fn resolve_reasoning_effort_from_request_capture(
     metadata_key: &str,
 ) -> Option<String> {
     if usage_body_capture_is_authoritative(request_body, request_body_state) {
-        return extract_provider_reasoning_effort_from_body(request_body);
+        let ws_key = if metadata_key == REQUESTED_REASONING_EFFORT_METADATA_KEY {
+            WS_REQUESTED_EFFORT_METADATA_KEY
+        } else {
+            WS_PROVIDER_EFFORT_METADATA_KEY
+        };
+        return extract_usage_reasoning_effort(request_body, request_metadata, ws_key);
     }
 
     // An explicit `none` marker describes the final capture attempt and must win over any stale
@@ -3094,6 +3126,44 @@ mod tests {
         WEBSOCKET_MODE_METADATA_KEY, WEBSOCKET_TRANSPORT_METADATA_KEY,
     };
     use serde_json::{json, Value};
+
+    #[test]
+    fn configuration_update_usage_prefers_the_last_change_and_resets_after_compaction() {
+        let mut usage = sample_usage();
+        let body = json!({
+            "model":"gpt-6.3-astra","reasoning":{"effort":"low"},
+            "input":[
+                {"type":"configuration_update","reasoning":{"effort":"high"}},
+                {"type":"configuration_update","reasoning":{"effort":"disabled"}},
+                {"type":"configuration_update","text":{"format":{"type":"json_object"}}},
+                {"type":"configuration_update","reasoning":{"effort":null}},
+                {"type":"configuration_update","reasoning":{"effort":"  "}},
+                {"type":"message","content":"next"}
+            ]
+        });
+        usage.request_body = Some(body.clone());
+        usage.provider_request_body = Some(body);
+        assert_eq!(
+            usage.requested_reasoning_effort().as_deref(),
+            Some("persistent")
+        );
+        let input = usage.provider_request_body.as_mut().unwrap()["input"]
+            .as_array_mut()
+            .unwrap();
+        input.push(json!({"type":"compaction","encrypted_content":"compact"}));
+        assert_eq!(usage.provider_reasoning_effort().as_deref(), Some("low"));
+        usage.request_body =
+            Some(json!({"previous_response_id":"resp_1","reasoning":{"effort":"low"}}));
+        usage.provider_request_body = usage.request_body.clone();
+        usage.request_metadata = Some(json!({
+            "websocket_mode":true, "websocket_requested_reasoning_effort":"ultra",
+            "websocket_provider_reasoning_effort":"xhigh"
+        }));
+        assert_eq!(usage.requested_reasoning_effort().as_deref(), Some("ultra"));
+        assert_eq!(usage.provider_reasoning_effort().as_deref(), Some("xhigh"));
+        usage.provider_request_body_state = Some(UsageBodyCaptureState::None);
+        assert_eq!(usage.provider_reasoning_effort(), None);
+    }
 
     #[test]
     fn persistent_usage_recognizes_codex_and_public_responses_without_relabeling_disabled() {

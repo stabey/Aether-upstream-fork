@@ -1,8 +1,8 @@
 use aether_contracts::ExecutionPlan;
 use aether_data_contracts::repository::usage::{
     extract_provider_actual_service_tier_from_response,
-    extract_provider_reasoning_effort_from_body, extract_provider_response_model_from_bodies,
-    extract_provider_service_tier_from_body, normalize_provider_service_tier,
+    extract_provider_response_model_from_bodies, extract_provider_service_tier_from_body,
+    extract_usage_reasoning_effort, normalize_provider_service_tier,
     resolve_provider_cache_ttl_minutes,
     sanitize_usage_request_metadata as project_usage_request_metadata,
     sanitize_usage_request_metadata_object as project_usage_request_metadata_object,
@@ -13,7 +13,8 @@ use aether_data_contracts::repository::usage::{
     PROVIDER_REASONING_EFFORT_METADATA_KEY, PROVIDER_RESPONSE_MODEL_METADATA_KEY,
     PROVIDER_SERVICE_TIER_METADATA_KEY, REQUESTED_REASONING_EFFORT_METADATA_KEY,
     ROUTING_GROUP_BILLING_MULTIPLIER_METADATA_KEY, ROUTING_GROUP_ID_METADATA_KEY,
-    ROUTING_GROUP_NAME_METADATA_KEY,
+    ROUTING_GROUP_NAME_METADATA_KEY, WEBSOCKET_MODE_METADATA_KEY, WS_PROVIDER_EFFORT_METADATA_KEY,
+    WS_REQUESTED_EFFORT_METADATA_KEY,
 };
 use serde_json::{Map, Value};
 
@@ -111,6 +112,9 @@ pub(crate) fn retain_first_byte_request_metadata(value: Option<Value>) -> Option
                 | "request_path_and_query"
                 | "requested_reasoning_effort"
                 | "provider_reasoning_effort"
+                | WEBSOCKET_MODE_METADATA_KEY
+                | WS_REQUESTED_EFFORT_METADATA_KEY
+                | WS_PROVIDER_EFFORT_METADATA_KEY
                 | "provider_service_tier"
                 | "provider_cache_ttl_minutes"
                 | "model_id"
@@ -142,7 +146,11 @@ pub(crate) fn attach_client_request_body_metadata(
     request_body: Option<&Value>,
 ) -> Option<Value> {
     let request_body_is_object = request_body.and_then(Value::as_object).is_some();
-    let reasoning_effort = extract_provider_reasoning_effort_from_body(request_body);
+    let reasoning_effort = extract_usage_reasoning_effort(
+        request_body,
+        metadata.as_ref(),
+        WS_REQUESTED_EFFORT_METADATA_KEY,
+    );
     if !request_body_is_object && reasoning_effort.is_none() {
         return metadata;
     }
@@ -171,7 +179,11 @@ pub(crate) fn attach_provider_request_body_metadata(
     provider_request_body: Option<&Value>,
 ) -> Option<Value> {
     let provider_body_is_object = provider_request_body.and_then(Value::as_object).is_some();
-    let reasoning_effort = extract_provider_reasoning_effort_from_body(provider_request_body);
+    let reasoning_effort = extract_usage_reasoning_effort(
+        provider_request_body,
+        metadata.as_ref(),
+        WS_PROVIDER_EFFORT_METADATA_KEY,
+    );
     let service_tier = extract_provider_service_tier_from_body(provider_request_body);
     let cache_ttl_minutes = resolve_provider_cache_ttl_minutes(
         provider_api_format,
@@ -217,7 +229,13 @@ pub(crate) fn attach_provider_request_body_metadata(
 }
 
 pub(crate) fn clear_client_request_body_metadata(metadata: Option<Value>) -> Option<Value> {
-    clear_request_metadata_fields(metadata, &[REQUESTED_REASONING_EFFORT_METADATA_KEY])
+    clear_request_metadata_fields(
+        metadata,
+        &[
+            REQUESTED_REASONING_EFFORT_METADATA_KEY,
+            WS_REQUESTED_EFFORT_METADATA_KEY,
+        ],
+    )
 }
 
 pub(crate) fn clear_provider_request_body_metadata(metadata: Option<Value>) -> Option<Value> {
@@ -225,6 +243,7 @@ pub(crate) fn clear_provider_request_body_metadata(metadata: Option<Value>) -> O
         metadata,
         &[
             PROVIDER_REASONING_EFFORT_METADATA_KEY,
+            WS_PROVIDER_EFFORT_METADATA_KEY,
             PROVIDER_SERVICE_TIER_METADATA_KEY,
             PROVIDER_CACHE_TTL_MINUTES_METADATA_KEY,
         ],
@@ -786,6 +805,58 @@ mod tests {
         );
 
         assert_eq!(metadata, None);
+    }
+
+    #[test]
+    fn configuration_update_efforts_survive_capture_and_ws_continuations() {
+        let body = |effort: &str| {
+            json!({
+                "model":"gpt-6.3-astra","reasoning":{"effort":"low"},
+                "input":[
+                    {"type":"configuration_update","reasoning":{"effort":"high"}},
+                    {"type":"configuration_update","reasoning":{"effort":effort}},
+                    {"type":"configuration_update","text":{"format":{"type":"text"}}}
+                ]
+            })
+        };
+        let recorded = attach_client_request_body_metadata(None, Some(&body("ultra")));
+        let recorded = attach_provider_request_body_metadata(
+            recorded,
+            Some("openai:responses"),
+            None,
+            None,
+            Some(&body("xhigh")),
+        );
+        let recorded = sanitize_usage_request_metadata(recorded).unwrap();
+        assert_eq!(recorded["requested_reasoning_effort"], "ultra");
+        assert_eq!(recorded["provider_reasoning_effort"], "xhigh");
+        let delta =
+            json!({"previous_response_id":"resp_1","reasoning":{"effort":"low"},"input":[]});
+        for ws in [true, false] {
+            let context = json!({
+                "websocket_mode":ws,
+                "websocket_requested_reasoning_effort":"ultra",
+                "websocket_provider_reasoning_effort":"xhigh"
+            });
+            let seed = build_usage_request_metadata_seed(&sample_plan(), context.as_object());
+            let recorded = attach_client_request_body_metadata(seed, Some(&delta));
+            let recorded = attach_provider_request_body_metadata(
+                recorded,
+                Some("openai:responses"),
+                None,
+                None,
+                Some(&delta),
+            );
+            let recorded = retain_first_byte_request_metadata(recorded).unwrap();
+            assert_eq!(
+                recorded["requested_reasoning_effort"],
+                if ws { "ultra" } else { "low" }
+            );
+            assert_eq!(
+                recorded["provider_reasoning_effort"],
+                if ws { "xhigh" } else { "low" }
+            );
+        }
     }
 
     #[test]

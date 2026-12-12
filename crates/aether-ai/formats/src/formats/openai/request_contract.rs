@@ -613,6 +613,41 @@ mod tests {
     }
 
     #[test]
+    fn codex_prompt_cache_options_are_per_turn_and_ttl_only() {
+        let model = "gpt-6.3-astra";
+        let finalization = OpenAiProviderRequestFinalization {
+            source_api_format: "openai:responses",
+            provider_api_format: "openai:responses",
+            provider_type: "codex",
+            provider_model: model,
+            source_model: model,
+            body_rules: None,
+            upstream_is_stream: true,
+            require_body_stream_field: true,
+        };
+        for (ttl, minutes) in [(Some("12h"), 720), (None, 30), (Some("30m"), 30)] {
+            let mut body = json!({"model":model,"input":"test"});
+            if let Some(ttl) = ttl {
+                body["prompt_cache_options"] = json!({"mode":"explicit", "ttl":ttl});
+            }
+            finalize_openai_provider_request(&mut body, finalization).unwrap();
+            assert_eq!(
+                body.get("prompt_cache_options").cloned(),
+                ttl.map(|ttl| json!({"ttl":ttl}))
+            );
+            assert_eq!(
+                aether_api_metadata::resolve_openai_prompt_cache_ttl_minutes(
+                    "openai:responses",
+                    model,
+                    model,
+                    &body
+                ),
+                Some(minutes)
+            );
+        }
+    }
+
+    #[test]
     fn astra_presets_are_resolved_on_the_provider_wire() {
         let astra = "gpt-6.3-astra";
         let finalization = OpenAiProviderRequestFinalization {

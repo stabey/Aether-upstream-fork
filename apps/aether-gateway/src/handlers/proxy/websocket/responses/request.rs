@@ -243,6 +243,18 @@ pub(super) fn prepare_responses_lite_continuation(
     event: &Value,
     stored: &ResponsesLiteStaticConfig,
 ) -> Result<Value, &'static str> {
+    // The native CLI computes an exact delta against the previous response.
+    // Its first new item can be an additional_tools diff or a developer
+    // message, including after a generate=false warmup with no input.
+    // Clients repeating top-level configuration still need validation below.
+    if event.get("tools").is_none()
+        && event.get("instructions").is_none()
+        && event
+            .get("client_metadata")
+            .is_some_and(crate::ai_serving::codex_responses_lite_metadata_asserted)
+    {
+        return Ok(event.clone());
+    }
     let observation = observe_responses_lite_static_config(event)?;
     if observation
         .tools
@@ -1199,6 +1211,44 @@ mod tests {
             &decision,
             &custom_normalization
         ));
+    }
+
+    #[test]
+    fn native_codex_lite_warmup_and_incremental_tool_updates_preserve_input() {
+        let normalization = ResponsesWebSocketBodyNormalization::for_tests("gpt-6.3-astra")
+            .with_provider_type_for_tests("codex")
+            .with_client_responses_lite_for_tests();
+        let metadata = json!({"ws_request_header_x_openai_internal_codex_responses_lite":"true"});
+        let warmup = json!({
+            "type":"response.create","model":"gpt-6.3-astra",
+            "client_metadata":metadata,"input":[],"generate":false
+        });
+        let normalized = normalized_continuation(&warmup, &normalization);
+        assert_eq!(normalized["input"], json!([]));
+        assert_eq!(normalized["generate"], false);
+        let stored = ResponsesLiteStaticConfig::from_response_create(&warmup);
+
+        let mut delta = json!({
+            "type":"response.create","model":"gpt-6.3-astra","previous_response_id":"resp_pre",
+            "client_metadata":metadata,
+            "input":[
+                {"type":"additional_tools","id":"at_new","role":"developer","tools":[
+                    {"type":"function","name":"lookup","parameters":{"type":"object"}}
+                ]},
+                {"type":"message","id":"msg_new","role":"developer","content":[
+                    {"type":"input_text","text":"New instructions for this turn."}
+                ]},
+                {"type":"message","role":"user","content":"Continue."}
+            ]
+        });
+        let prepared = prepare_responses_lite_continuation(&delta, &stored)
+            .expect("native incremental tools and messages are new input");
+        let normalized = normalized_continuation(&prepared, &normalization);
+        assert_eq!(normalized["input"], delta["input"]);
+        assert_eq!(normalized["previous_response_id"], "resp_pre");
+
+        delta["tools"] = json!([{"type":"function","name":"other"}]);
+        assert!(prepare_responses_lite_continuation(&delta, &stored).is_err());
     }
 
     #[test]

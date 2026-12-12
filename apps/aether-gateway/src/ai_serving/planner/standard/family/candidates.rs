@@ -253,6 +253,7 @@ pub(super) async fn build_local_standard_candidate_attempt_source<'a>(
             &input.requested_model,
             input.effective_body_json(body_json),
             None,
+            None,
             spec_metadata.require_streaming,
             &input.auth_snapshot,
             input.client_session_affinity.as_ref(),

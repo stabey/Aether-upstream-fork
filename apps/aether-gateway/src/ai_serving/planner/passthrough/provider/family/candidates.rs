@@ -1,8 +1,8 @@
 use tracing::warn;
 
 use crate::ai_serving::planner::candidate_materialization::{
-    build_lazy_requested_model_execution_candidate_attempt_source_with_serving, LocalCandidateResolutionMode,
-    LocalExecutionCandidateAttemptSource,
+    build_lazy_requested_model_execution_candidate_attempt_source_with_serving,
+    LocalCandidateResolutionMode, LocalExecutionCandidateAttemptSource,
 };
 use crate::ai_serving::planner::candidate_metadata::{
     build_local_execution_candidate_contract_metadata,
@@ -26,9 +26,7 @@ use crate::ai_serving::{
 use crate::client_session_affinity::client_session_affinity_from_api_request;
 use crate::{AppState, GatewayError};
 
-use super::{
-    LocalSameFormatProviderDecisionInput, LocalSameFormatProviderSpec,
-};
+use super::{LocalSameFormatProviderDecisionInput, LocalSameFormatProviderSpec};
 
 pub(crate) async fn resolve_local_same_format_provider_decision_input(
     state: &AppState,
@@ -120,67 +118,70 @@ pub(crate) async fn build_local_same_format_provider_candidate_attempt_source<'a
         input.required_capabilities.as_ref(),
         LocalCandidatePersistencePolicyKind::SameFormatProviderDecision,
     );
-    Ok(build_lazy_requested_model_execution_candidate_attempt_source_with_serving(
-        planner_state,
-        &input.model_directive_policy,
-        trace_id,
-        spec_metadata.api_format,
-        &input.requested_model,
-        input.effective_body_json(body_json),
-        spec.operation.map(|operation| operation.as_str()),
-        spec_metadata.require_streaming,
-        &input.auth_snapshot,
-        input.client_session_affinity.as_ref(),
-        input.required_capabilities.as_ref(),
-        input.routing_policy.as_ref(),
-        sticky_session_token.as_deref(),
-        input.request_auth_channel.as_deref(),
-        persistence_policy,
-        false,
-        LocalCandidatePreselectionKeyMode::ExactClientFormat,
-        LocalCandidateResolutionMode::Standard,
-        move |eligible| {
-            let provider_api_format = eligible.provider_api_format.clone();
-            let (execution_strategy, conversion_mode) = ai_local_execution_contract_for_formats(
-                spec_metadata.api_format,
-                &provider_api_format,
-            );
-            Some(build_local_execution_candidate_contract_metadata(
-                LocalExecutionCandidateMetadataParts {
-                    eligible,
-                    provider_api_format: provider_api_format.as_str(),
-                    client_api_format: spec_metadata.api_format,
-                    extra_fields: serde_json::Map::new(),
-                },
-                execution_strategy,
-                conversion_mode,
-                provider_api_format.as_str(),
-            ))
-        },
-        move |mut skipped_candidate| {
-            let provider_api_format = skipped_candidate
-                .transport
-                .as_ref()
-                .map(|transport| transport.endpoint.api_format.trim().to_ascii_lowercase())
-                .unwrap_or_else(|| spec_metadata.api_format.to_string());
-            let (execution_strategy, conversion_mode) = ai_local_execution_contract_for_formats(
-                spec_metadata.api_format,
-                provider_api_format.as_str(),
-            );
-            skipped_candidate.extra_data = Some(
-                build_local_execution_candidate_contract_metadata_for_candidate(
-                    &skipped_candidate.candidate,
-                    skipped_candidate.transport_ref(),
-                    provider_api_format.as_str(),
+    Ok(
+        build_lazy_requested_model_execution_candidate_attempt_source_with_serving(
+            planner_state,
+            &input.model_directive_policy,
+            trace_id,
+            spec_metadata.api_format,
+            &input.requested_model,
+            input.effective_body_json(body_json),
+            None,
+            spec.operation.map(|operation| operation.as_str()),
+            spec_metadata.require_streaming,
+            &input.auth_snapshot,
+            input.client_session_affinity.as_ref(),
+            input.required_capabilities.as_ref(),
+            input.routing_policy.as_ref(),
+            sticky_session_token.as_deref(),
+            input.request_auth_channel.as_deref(),
+            persistence_policy,
+            false,
+            LocalCandidatePreselectionKeyMode::ExactClientFormat,
+            LocalCandidateResolutionMode::Standard,
+            move |eligible| {
+                let provider_api_format = eligible.provider_api_format.clone();
+                let (execution_strategy, conversion_mode) = ai_local_execution_contract_for_formats(
                     spec_metadata.api_format,
-                    serde_json::Map::new(),
+                    &provider_api_format,
+                );
+                Some(build_local_execution_candidate_contract_metadata(
+                    LocalExecutionCandidateMetadataParts {
+                        eligible,
+                        provider_api_format: provider_api_format.as_str(),
+                        client_api_format: spec_metadata.api_format,
+                        extra_fields: serde_json::Map::new(),
+                    },
                     execution_strategy,
                     conversion_mode,
                     provider_api_format.as_str(),
-                ),
-            );
-            skipped_candidate
-        },
+                ))
+            },
+            move |mut skipped_candidate| {
+                let provider_api_format = skipped_candidate
+                    .transport
+                    .as_ref()
+                    .map(|transport| transport.endpoint.api_format.trim().to_ascii_lowercase())
+                    .unwrap_or_else(|| spec_metadata.api_format.to_string());
+                let (execution_strategy, conversion_mode) = ai_local_execution_contract_for_formats(
+                    spec_metadata.api_format,
+                    provider_api_format.as_str(),
+                );
+                skipped_candidate.extra_data = Some(
+                    build_local_execution_candidate_contract_metadata_for_candidate(
+                        &skipped_candidate.candidate,
+                        skipped_candidate.transport_ref(),
+                        provider_api_format.as_str(),
+                        spec_metadata.api_format,
+                        serde_json::Map::new(),
+                        execution_strategy,
+                        conversion_mode,
+                        provider_api_format.as_str(),
+                    ),
+                );
+                skipped_candidate
+            },
+        )
+        .await,
     )
-    .await)
 }

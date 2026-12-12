@@ -197,6 +197,56 @@ async fn weekly_plan_request_limit_counts_turns_but_not_the_websocket_upgrade(
 }
 
 #[tokio::test]
+async fn configuration_update_follows_the_bound_response_in_usage_but_not_the_wire(
+) -> Result<(), BoxError> {
+    let harness = Harness::start(UpstreamBehavior::CompleteEveryTurn).await?;
+    let mut client = harness.connect().await?;
+    let mut previous = None;
+    for (index, update) in [Some("high"), None, Some("max"), None]
+        .into_iter()
+        .enumerate()
+    {
+        let mut input = Vec::new();
+        if let Some(effort) = update {
+            input.push(json!({"type":"configuration_update","reasoning":{"effort":effort}}));
+        }
+        input.push(json!({"type":"message","role":"user","content":format!("turn {index}")}));
+        let mut fields = json!({"reasoning":{"effort":"low"},"input":input,"store":false});
+        if let Some(id) = previous.take() {
+            fields["previous_response_id"] = id;
+        }
+        client.send(response_create(fields)).await?;
+        let completed = receive_event(&mut client, "response.completed").await?;
+        previous = Some(completed["response"]["id"].clone());
+    }
+    let events = harness.upstream.observed_events().await;
+    assert_eq!(events.len(), 4);
+    for (index, event) in events.iter().enumerate() {
+        assert_eq!(event["reasoning"]["effort"], "low");
+        let updates = event["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["type"] == "configuration_update")
+            .count();
+        assert_eq!(updates, usize::from(index % 2 == 0));
+    }
+    let audits = harness
+        .usage_audits_where(4, "turns with updated effort", is_billed)
+        .await?;
+    let mut efforts = Vec::new();
+    for audit in &audits {
+        let requested = audit.requested_reasoning_effort();
+        assert_eq!(audit.provider_reasoning_effort(), requested);
+        efforts.push(requested.expect("every turn has a known effective effort"));
+    }
+    efforts.sort();
+    assert_eq!(efforts, ["high", "high", "max", "max"]);
+    client.close(None).await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn persisted_previous_response_can_continue_on_a_new_client_connection(
 ) -> Result<(), BoxError> {
     let harness = Harness::start(UpstreamBehavior::CompleteEveryTurn).await?;
@@ -275,6 +325,68 @@ async fn unknown_future_request_and_response_fields_round_trip_opaquely() -> Res
         json!({"mode": "opaque", "revision": 7})
     );
 
+    client.close(None).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn response_interrupt_belongs_to_one_turn_and_preserves_terminal_usage(
+) -> Result<(), BoxError> {
+    let harness = Harness::start_with_fixture(
+        UpstreamBehavior::InterruptThenComplete,
+        ProviderFixture::CodexKeyPair,
+    )
+    .await?;
+    let mut client = harness.connect().await?;
+    let interrupt = |id: &str| {
+        Message::Text(
+            json!({
+                "type":"response.interrupt", "response_id":id, "mode":"discard_partial_items"
+            })
+            .to_string()
+            .into(),
+        )
+    };
+    for (index, first, second) in [
+        (1, "response.interrupt.accepted", "response.completed"),
+        (2, "response.completed", "response.interrupt.accepted"),
+        (3, "response.interrupt.failed", "response.completed"),
+    ] {
+        let previous = format!("resp-e2e-{}", index - 1);
+        let mut fields = json!({"input":"interrupt this turn","store":false});
+        if index > 1 {
+            fields["previous_response_id"] = json!(previous);
+        }
+        client.send(response_create(fields)).await?;
+        let created = receive_event(&mut client, "response.created").await?;
+        let id = created["response"]["id"]
+            .as_str()
+            .ok_or("missing response ID")?;
+        assert_eq!(id, format!("resp-e2e-{index}"));
+        client.send(interrupt(&previous)).await?;
+        let rejected = receive_error_or_close(&mut client)
+            .await?
+            .ok_or("unexpected close")?;
+        assert_eq!(rejected["error"]["code"], "response_interrupt_not_active");
+        client.send(interrupt(id)).await?;
+        for kind in [first, second] {
+            let event = receive_event(&mut client, kind).await?;
+            if kind == "response.completed" {
+                assert_eq!(event["response"]["id"], id);
+            } else {
+                assert_eq!(event["response_id"], id);
+            }
+        }
+    }
+    let audits = harness
+        .usage_audits_where(3, "interrupted turns", is_billed)
+        .await?;
+    assert_eq!(audits.len(), 3);
+    assert!(audits
+        .iter()
+        .all(|row| row.input_tokens == INPUT_TOKENS && row.output_tokens == OUTPUT_TOKENS));
+    assert_eq!(harness.upstream.connections(), 1);
+    assert_eq!(harness.upstream.observed_events().await.len(), 3);
     client.close(None).await?;
     Ok(())
 }
@@ -1216,6 +1328,7 @@ enum UpstreamBehavior {
     /// Announce, stream one delta, and complete — the ordinary turn.
     CompleteEveryTurn,
     CompleteAfterRelease,
+    InterruptThenComplete,
     /// Announce the response and then go quiet, leaving the turn in flight.
     StallAfterCreated,
     /// Announce the response and then hang up mid-turn.
@@ -1337,6 +1450,39 @@ async fn run_mock_upstream(
                 match state.behavior {
                     UpstreamBehavior::CompleteEveryTurn => {
                         if send_mock_turn(&mut socket, &response_id).await.is_err() {
+                            break;
+                        }
+                    }
+                    UpstreamBehavior::InterruptThenComplete => {
+                        if send_mock_created(&mut socket, &response_id).await.is_err() {
+                            break;
+                        }
+                        let Some(Ok(AxumWsMessage::Text(command))) = socket.recv().await else {
+                            break;
+                        };
+                        assert_eq!(
+                            serde_json::from_str::<Value>(command.as_str()).unwrap(),
+                            json!({
+                                "type":"response.interrupt", "response_id":response_id,
+                                "mode":"discard_partial_items"
+                            })
+                        );
+                        let kind = if turn == 3 {
+                            "response.interrupt.failed"
+                        } else {
+                            "response.interrupt.accepted"
+                        };
+                        let ack = json!({"type":kind,"response_id":response_id});
+                        if turn != 2 && send_mock_event(&mut socket, ack.clone()).await.is_err() {
+                            break;
+                        }
+                        if send_mock_completion(&mut socket, &response_id)
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                        if turn == 2 && send_mock_event(&mut socket, ack).await.is_err() {
                             break;
                         }
                     }
@@ -1465,6 +1611,13 @@ async fn send_mock_turn_with_delta(
         }),
     )
     .await?;
+    send_mock_completion(socket, response_id).await
+}
+
+async fn send_mock_completion(
+    socket: &mut WebSocket,
+    response_id: &str,
+) -> Result<(), axum::Error> {
     send_mock_event(
         socket,
         json!({

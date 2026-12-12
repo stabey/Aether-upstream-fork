@@ -805,6 +805,7 @@ pub(crate) async fn build_lazy_requested_model_execution_candidate_attempt_sourc
     client_api_format: &str,
     requested_model: &str,
     request_body: &Value,
+    inherited_effort: Option<&crate::ai_serving::InheritedReasoningEffort>,
     request_operation: Option<&str>,
     require_streaming: bool,
     auth_snapshot: &GatewayAuthApiKeySnapshot,
@@ -829,6 +830,13 @@ where
     let _ = build_available_extra_data;
     let decorate_skipped_candidate = Arc::new(decorate_skipped_candidate);
     let record_runtime_miss_diagnostic = persistence_policy.skipped.record_runtime_miss_diagnostic;
+    let (thinking_effort, argon_level) = super::argon_routing::request_routing_efforts(
+        model_directive_policy,
+        client_api_format,
+        requested_model,
+        request_body,
+        inherited_effort,
+    );
     let page_cursor = LocalCandidatePreselectionPageCursor::new(
         state,
         model_directive_policy,
@@ -847,19 +855,8 @@ where
         Some(trace_id),
     )
     .await
-    .with_thinking_effort(super::argon_routing::request_thinking_effort(
-        model_directive_policy,
-        client_api_format,
-        requested_model,
-        request_body,
-    ))
-    .with_argon_level(super::argon_routing::request_level(
-        super::argon_routing::enabled(),
-        model_directive_policy,
-        client_api_format,
-        requested_model,
-        request_body,
-    ));
+    .with_thinking_effort(thinking_effort)
+    .with_argon_level(argon_level);
     let mut cursor = RequestedModelAttemptPageCursor {
         state,
         trace_id: trace_id.to_string(),
@@ -2908,12 +2905,7 @@ mod tests {
         let mut pool_group = sample_eligible("pool-group", None);
         pool_group.kind = LocalExecutionCandidateKind::PoolGroup;
         pool_group.transport = sample_transport("pool-group", Some(json!({ "pool_advanced": {} })));
-        let pool_cursor = PoolKeyCursor::new(
-            PlannerAppState::new(&app),
-            pool_group,
-            None,
-            None,
-        );
+        let pool_cursor = PoolKeyCursor::new(PlannerAppState::new(&app), pool_group, None, None);
         let pool_key_attempts = dispatch_sequence_from_attempts(
             build_unpersisted_local_execution_candidate_attempts(
                 sample_eligible("pool-key-a", None),
@@ -2962,12 +2954,7 @@ mod tests {
         let mut pool_group = sample_eligible("pool-group", None);
         pool_group.kind = LocalExecutionCandidateKind::PoolGroup;
         pool_group.transport = sample_transport("pool-group", Some(json!({ "pool_advanced": {} })));
-        let pool_cursor = PoolKeyCursor::new(
-            PlannerAppState::new(&app),
-            pool_group,
-            None,
-            None,
-        );
+        let pool_cursor = PoolKeyCursor::new(PlannerAppState::new(&app), pool_group, None, None);
 
         let mut fallback = sample_eligible("fallback-key", None);
         fallback.candidate.provider_id = "provider-b".to_string();
@@ -3029,12 +3016,7 @@ mod tests {
             "pool-group",
             Some(json!({ "pool_advanced": { "scheduling_presets": [] } })),
         );
-        let cursor = PoolKeyCursor::new(
-            PlannerAppState::new(&app),
-            pool_group,
-            None,
-            None,
-        );
+        let cursor = PoolKeyCursor::new(PlannerAppState::new(&app), pool_group, None, None);
         let pool_exhaustion_persistence = PoolGroupExhaustionPersistenceContext::new(
             app.clone(),
             "trace-dynamic-pool",

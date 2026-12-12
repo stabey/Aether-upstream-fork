@@ -9,6 +9,7 @@ use wreq::ws::message::Message as WreqWsMessage;
 
 use super::adapter::{resolve_responses_websocket_adapter, ResponsesWebSocketDrainDirective};
 use super::control::{resolve_responses_websocket_turn_control, ResponsesWebSocketTurnControl};
+use super::interrupt::valid_interrupt;
 use super::lifecycle::{
     await_pending_turn_finalization, queue_turn_finalization,
     send_responses_websocket_turn_start_error,
@@ -49,7 +50,7 @@ use crate::handlers::proxy::websocket::session::{CLOSE_INTERNAL_ERROR, WEBSOCKET
 use crate::handlers::proxy::websocket::transport::{
     close_client_socket, close_upstream_socket, send_client_message, send_gateway_error,
     send_gateway_error_with_status, send_gateway_error_with_stream_id,
-    send_responses_websocket_error_with_param,
+    send_responses_websocket_error_with_param, send_upstream_message,
 };
 use crate::plan_usage_policy::PlanUsagePolicySnapshot;
 use crate::privacy::RedactionSession;
@@ -73,6 +74,7 @@ macro_rules! warn {
 
 pub(super) enum RelayDisposition {
     Continue,
+    InterruptSent(String),
     Close,
     UpstreamError(&'static str),
     PlanUsagePermitLost,
@@ -94,12 +96,12 @@ pub(super) fn adapter_drain_ready(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ResponseCreateParseError {
+struct ClientEventParseError {
     code: &'static str,
     stream_id: Option<String>,
 }
 
-impl ResponseCreateParseError {
+impl ClientEventParseError {
     fn new(code: &'static str, event: Option<&Value>) -> Self {
         // A syntactically valid named lane is safe to reflect on every
         // request-scoped error, even when another response.create field fails
@@ -112,25 +114,37 @@ impl ResponseCreateParseError {
     }
 }
 
-fn parse_response_create_event(text: &str) -> Result<Value, ResponseCreateParseError> {
+fn parse_client_event(text: &str) -> Result<Value, ClientEventParseError> {
     let event = serde_json::from_str::<Value>(text)
-        .map_err(|_| ResponseCreateParseError::new("invalid_response_create", None))?;
+        .map_err(|_| ClientEventParseError::new("invalid_response_create", None))?;
     if event.as_object().is_none() {
-        return Err(ResponseCreateParseError::new(
+        return Err(ClientEventParseError::new(
             "invalid_response_create",
             Some(&event),
         ));
     }
+    if event.get("type").and_then(Value::as_str) == Some("response.interrupt") {
+        validate_response_create_stream_id_support(&event)
+            .map_err(|code| ClientEventParseError::new(code, Some(&event)))?;
+        return if valid_interrupt(&event) {
+            Ok(event)
+        } else {
+            Err(ClientEventParseError::new(
+                "invalid_response_interrupt",
+                Some(&event),
+            ))
+        };
+    }
     if event.get("type").and_then(Value::as_str) != Some("response.create") {
-        return Err(ResponseCreateParseError::new(
+        return Err(ClientEventParseError::new(
             "expected_response_create",
             Some(&event),
         ));
     }
     validate_response_create_previous_response_id(&event)
-        .map_err(|code| ResponseCreateParseError::new(code, Some(&event)))?;
+        .map_err(|code| ClientEventParseError::new(code, Some(&event)))?;
     validate_response_create_stream_id_support(&event)
-        .map_err(|code| ResponseCreateParseError::new(code, Some(&event)))?;
+        .map_err(|code| ClientEventParseError::new(code, Some(&event)))?;
     Ok(event)
 }
 
@@ -187,6 +201,40 @@ fn pinned_continuation_planning_event(
     Ok(planning_event)
 }
 
+async fn forward_interrupt(
+    bound: &mut BoundResponsesConnection,
+    client_socket: &mut WebSocket,
+    event: Value,
+) -> RelayDisposition {
+    let id = event["response_id"].as_str().expect("validated interrupt");
+    if !bound
+        .turn_state
+        .attempt_mut()
+        .is_some_and(|attempt| attempt.interrupt_target.claim(id))
+    {
+        send_gateway_error(
+            client_socket,
+            "response_interrupt_not_active",
+            "No matching active response is available for interruption",
+        )
+        .await;
+        return RelayDisposition::Continue;
+    }
+    mark_active_response_retry_unsafe(bound, "response_interrupt");
+    let Some(upstream) = bound.upstream.as_mut() else {
+        return RelayDisposition::UpstreamError("response_interrupt_send_failed");
+    };
+    // Serialize only the validated object. Sending the original JSON could
+    // forward duplicate keys interpreted differently by another parser.
+    if send_upstream_message(upstream, WreqWsMessage::text(event.to_string()))
+        .await
+        .is_err()
+    {
+        return RelayDisposition::UpstreamError("response_interrupt_send_failed");
+    }
+    RelayDisposition::InterruptSent(id.to_owned())
+}
+
 pub(super) async fn forward_client_message(
     client_message: AxumWsMessage,
     bound: &mut BoundResponsesConnection,
@@ -197,7 +245,7 @@ pub(super) async fn forward_client_message(
     match client_message {
         AxumWsMessage::Text(text) => {
             let text = text.to_string();
-            let mut client_event = match parse_response_create_event(&text) {
+            let mut client_event = match parse_client_event(&text) {
                 Ok(event) => event,
                 Err(error) => {
                     let message = match error.code {
@@ -210,7 +258,8 @@ pub(super) async fn forward_client_message(
                         "responses_websocket_named_stream_unsupported" => {
                             "Aether currently supports only the implicit default WebSocket lane; omit response.create.stream_id"
                         }
-                        _ => "WebSocket client text events must be response.create JSON objects",
+                        "invalid_response_interrupt" => "response.interrupt requires a response_id and mode discard_partial_items",
+                        _ => "WebSocket client text events must be response.create or response.interrupt JSON objects",
                     };
                     send_gateway_error_with_stream_id(
                         client_socket,
@@ -223,6 +272,9 @@ pub(super) async fn forward_client_message(
                 }
             };
 
+            if client_event["type"] == "response.interrupt" {
+                return forward_interrupt(bound, client_socket, client_event).await;
+            }
             if !bound.turn_state.accepts_new_response_create() {
                 send_gateway_error(
                     client_socket,
@@ -572,7 +624,7 @@ async fn forward_pinned_continuation(
     client_socket: &mut WebSocket,
     state: &AppState,
     context: &WebSocketRequestContext,
-    planning_parts: http::request::Parts,
+    mut planning_parts: http::request::Parts,
     client_event: Value,
     logical_turn_id: String,
     codex_fingerprint_context: CodexFingerprintConvergenceContext,
@@ -620,6 +672,13 @@ async fn forward_pinned_continuation(
             }
         };
 
+    if let Some(parent) = client_event
+        .get("previous_response_id")
+        .and_then(Value::as_str)
+        .and_then(|id| bound.continuation_response_ids.reasoning(id))
+    {
+        parent.seed(&mut planning_parts, &client_event);
+    }
     let turn_request_id = Uuid::new_v4().to_string();
     let planned = match await_owned_responses_websocket_plan(spawn_owned_responses_websocket_plan(
         state.clone(),
@@ -1272,26 +1331,24 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        continuation_constraint, parse_response_create_event, pinned_continuation_planning_event,
+        continuation_constraint, parse_client_event, pinned_continuation_planning_event,
         ContinuationConstraint,
     };
 
     #[test]
     fn invalid_client_text_does_not_poison_the_next_response_create() {
         assert_eq!(
-            parse_response_create_event("not-json")
+            parse_client_event("not-json")
                 .expect_err("invalid JSON")
                 .code,
             "invalid_response_create"
         );
         assert_eq!(
-            parse_response_create_event("[]")
-                .expect_err("non-object JSON")
-                .code,
+            parse_client_event("[]").expect_err("non-object JSON").code,
             "invalid_response_create"
         );
         assert_eq!(
-            parse_response_create_event(r#"{"type":"response.cancel"}"#)
+            parse_client_event(r#"{"type":"response.cancel"}"#)
                 .expect_err("wrong event type")
                 .code,
             "expected_response_create"
@@ -1302,13 +1359,13 @@ mod tests {
             r#"{"type":"response.create","previous_response_id":{"id":"resp_1"}}"#,
         ] {
             assert_eq!(
-                parse_response_create_event(invalid_previous_response_id)
+                parse_client_event(invalid_previous_response_id)
                     .expect_err("invalid previous_response_id")
                     .code,
                 "invalid_response_create_previous_response_id"
             );
         }
-        let invalid_previous_on_named_lane = parse_response_create_event(
+        let invalid_previous_on_named_lane = parse_client_event(
             r#"{"type":"response.create","stream_id":"main","previous_response_id":""}"#,
         )
         .expect_err("invalid previous_response_id must retain a valid lane identity");
@@ -1320,10 +1377,9 @@ mod tests {
             invalid_previous_on_named_lane.stream_id.as_deref(),
             Some("main")
         );
-        let named_stream = parse_response_create_event(
-            r#"{"type":"response.create","stream_id":"main-lane_1.test"}"#,
-        )
-        .expect_err("named streams are not implemented");
+        let named_stream =
+            parse_client_event(r#"{"type":"response.create","stream_id":"main-lane_1.test"}"#)
+                .expect_err("named streams are not implemented");
         assert_eq!(
             named_stream.code,
             "responses_websocket_named_stream_unsupported"
@@ -1334,16 +1390,15 @@ mod tests {
             r#"{"type":"response.create","stream_id":""}"#,
             r#"{"type":"response.create","stream_id":"not/a/lane"}"#,
         ] {
-            let error = parse_response_create_event(invalid_stream_id)
+            let error = parse_client_event(invalid_stream_id)
                 .expect_err("invalid stream_id must be rejected");
             assert_eq!(error.code, "invalid_response_create_stream_id");
             assert_eq!(error.stream_id, None);
         }
 
-        let valid = parse_response_create_event(
-            r#"{"type":"response.create","model":"gpt-test","store":true}"#,
-        )
-        .expect("a valid event after rejected text should still parse");
+        let valid =
+            parse_client_event(r#"{"type":"response.create","model":"gpt-test","store":true}"#)
+                .expect("a valid event after rejected text should still parse");
         assert_eq!(valid["type"], "response.create");
         assert_eq!(valid["store"], true);
     }

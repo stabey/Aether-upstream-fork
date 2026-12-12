@@ -8,7 +8,10 @@ pub mod formats;
 pub mod protocol;
 pub mod provider_compat;
 
-pub use aether_api_metadata::openai_persistent_reasoning;
+pub use aether_api_metadata::{
+    openai_can_inherit_reasoning_effort, openai_effective_reasoning_effort,
+    openai_normalize_reasoning_effort, openai_persistent_reasoning, openai_reasoning_effort_update,
+};
 pub use codex_profile::{
     codex_client_originator, codex_client_profile, codex_client_user_agent, codex_client_version,
     set_codex_cli_version, set_codex_client_profile, CodexClientKind, CodexClientProfile,
@@ -54,8 +57,8 @@ pub use formats::openai::request_contract::{
 };
 pub use formats::openai::responses::codex::{
     build_codex_model_catalog_metadata, bundled_codex_model_cards,
-    codex_responses_lite_tool_is_client_executed, effective_codex_model_cards,
-    parse_codex_auth_identity, project_codex_catalog_model_card,
+    codex_responses_lite_metadata_asserted, codex_responses_lite_tool_is_client_executed,
+    effective_codex_model_cards, parse_codex_auth_identity, project_codex_catalog_model_card,
     resolve_codex_responses_model_capabilities,
     resolve_codex_responses_model_capabilities_for_request, CodexAuthIdentity,
     CodexResponsesModelCapabilities, CODEX_MODEL_CATALOG_METADATA_FIELD,

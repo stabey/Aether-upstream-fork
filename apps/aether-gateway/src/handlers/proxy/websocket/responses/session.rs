@@ -758,6 +758,11 @@ async fn bootstrap_responses_websocket(
             return None;
         }
     };
+    if let Some(record) = &continuation_record {
+        record
+            .reasoning_updates
+            .seed(&mut planning_parts, &first_event);
+    }
     let planned = match await_owned_responses_websocket_plan(spawn_owned_responses_websocket_plan(
         state.clone(),
         planning_parts,
@@ -1020,14 +1025,16 @@ async fn bootstrap_responses_websocket(
             .cloned()
             .or(Some(raw_responses_lite_static_config));
     }
-    if let Some(previous_response_id) = initial_previous_response_id.as_deref() {
+    if let (Some(previous_response_id), Some(record)) =
+        (initial_previous_response_id.as_deref(), continuation_record)
+    {
         // Reaching this point means the principal-scoped registry record and
         // the newly planned physical binding were both proved above. Keep the
         // parent as persisted ownership: the new physical socket may hydrate
         // it, but a failed attempt can evict only its connection-local copy.
         bound
             .continuation_response_ids
-            .remember_persisted(previous_response_id);
+            .remember_persisted(previous_response_id, record.reasoning_updates);
     }
     first_turn.set_provider_response_headers(bound.upstream_response_headers.clone());
     let first_event_pii_redacted = first_turn_redaction_session.is_some();

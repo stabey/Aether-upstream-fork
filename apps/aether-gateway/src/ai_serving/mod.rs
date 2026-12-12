@@ -12,6 +12,10 @@ use axum::http::{Response, Uri};
 
 use crate::{usage::GatewaySyncReportRequest, AppState, GatewayError};
 
+/// Set by the WebSocket handler only for a validated continuation.
+#[derive(Clone, Debug)]
+pub(crate) struct InheritedReasoningEffort(pub String);
+
 pub(crate) use self::adaptation::{
     maybe_build_provider_private_stream_normalizer, ProviderPrivateStreamNormalizer,
 };
@@ -26,9 +30,8 @@ pub(crate) use self::finalize::internal::{
 };
 pub(crate) use self::planner::openai_responses_reasoning_replay_policy;
 pub(crate) use self::planner::{
-    apply_local_runtime_candidate_terminal_reason,
-    build_gemini_stream_plan_from_decision, build_gemini_sync_plan_from_decision,
-    build_local_gemini_files_stream_attempt_source_for_kind,
+    apply_local_runtime_candidate_terminal_reason, build_gemini_stream_plan_from_decision,
+    build_gemini_sync_plan_from_decision, build_local_gemini_files_stream_attempt_source_for_kind,
     build_local_gemini_files_stream_plan_and_reports_for_kind,
     build_local_gemini_files_sync_attempt_source_for_kind,
     build_local_gemini_files_sync_plan_and_reports_for_kind,
