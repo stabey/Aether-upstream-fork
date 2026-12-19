@@ -2607,17 +2607,7 @@ pub fn parse_codex_wham_usage_response(
         serde_json::Value::Array(codex_additional_quota_windows(root)),
     );
 
-    if let Some(credits) = root.get("credits").and_then(serde_json::Value::as_object) {
-        if let Some(value) = credits.get("has_credits").and_then(coerce_json_bool) {
-            result.insert("has_credits".to_string(), json!(value));
-        }
-        if let Some(value) = credits.get("balance").and_then(coerce_json_f64) {
-            result.insert("credits_balance".to_string(), json!(value));
-        }
-        if let Some(value) = credits.get("unlimited").and_then(coerce_json_bool) {
-            result.insert("credits_unlimited".to_string(), json!(value));
-        }
-    }
+    codex_write_credits(&mut result, root);
 
     if let Some(available_count) = codex_reset_credits_available_count(root) {
         result.insert(
@@ -2737,10 +2727,21 @@ fn parse_codex_websocket_quota_event(
 /// cannot accept another request. Explicit upstream flags take precedence, and
 /// the percentage fallback keeps older payloads working when those flags are
 /// absent.
+///
+/// A spent plan window does not stop an account that can keep running on
+/// credits, so usable credits override both the percentage fallback and
+/// `limit_reached`. Only `allowed: false` (which every account-scoped
+/// `usage_limit_reached` rejection is normalized to) still blocks it.
 pub fn codex_rate_limit_metadata_exhausted(value: &serde_json::Value) -> bool {
     let allowed = value.get("allowed").and_then(coerce_json_bool);
     let limit_reached = value.get("limit_reached").and_then(coerce_json_bool);
-    if allowed == Some(false) || limit_reached == Some(true) {
+    if allowed == Some(false) {
+        return true;
+    }
+    if codex_credits_usable(value) {
+        return false;
+    }
+    if limit_reached == Some(true) {
         return true;
     }
     if allowed == Some(true) || limit_reached == Some(false) {
@@ -2751,6 +2752,37 @@ pub fn codex_rate_limit_metadata_exhausted(value: &serde_json::Value) -> bool {
         .filter_map(|key| value.get(key))
         .filter_map(coerce_json_f64)
         .any(|used_percent| used_percent >= 100.0 - 1e-6)
+}
+
+/// Returns whether normalized Codex metadata reports credits that can pay for
+/// requests beyond the plan windows.
+pub fn codex_credits_usable(value: &serde_json::Value) -> bool {
+    if value.get("credits_unlimited").and_then(coerce_json_bool) == Some(true) {
+        return true;
+    }
+    value.get("has_credits").and_then(coerce_json_bool) == Some(true)
+        && value
+            .get("credits_balance")
+            .and_then(coerce_json_f64)
+            .map_or(true, |balance| balance > 0.0)
+}
+
+fn codex_write_credits(
+    result: &mut serde_json::Map<String, serde_json::Value>,
+    root: &serde_json::Map<String, serde_json::Value>,
+) {
+    let Some(credits) = root.get("credits").and_then(serde_json::Value::as_object) else {
+        return;
+    };
+    if let Some(value) = credits.get("has_credits").and_then(coerce_json_bool) {
+        result.insert("has_credits".to_string(), json!(value));
+    }
+    if let Some(value) = credits.get("balance").and_then(coerce_json_f64) {
+        result.insert("credits_balance".to_string(), json!(value));
+    }
+    if let Some(value) = credits.get("unlimited").and_then(coerce_json_bool) {
+        result.insert("credits_unlimited".to_string(), json!(value));
+    }
 }
 
 fn parse_codex_websocket_rate_limits_chunk(
@@ -2792,6 +2824,7 @@ fn parse_codex_websocket_rate_limits_chunk(
     {
         codex_write_window(&mut result, secondary, "secondary");
     }
+    codex_write_credits(&mut result, root);
     if result.is_empty() {
         return None;
     }
@@ -7324,6 +7357,73 @@ mod tests {
             "limit_reached": false,
             "secondary_used_percent": 100
         })));
+    }
+
+    #[test]
+    fn codex_usable_credits_keep_an_account_available_past_its_plan_window() {
+        // Response headers carry credits but no explicit `allowed` flag.
+        let headers = |has_credits: &str, balance: &str| {
+            parse_codex_usage_headers(
+                &BTreeMap::from([
+                    ("x-codex-plan-type".to_string(), "prolite".to_string()),
+                    (
+                        "x-codex-primary-used-percent".to_string(),
+                        "100".to_string(),
+                    ),
+                    (
+                        "x-codex-credits-has-credits".to_string(),
+                        has_credits.to_string(),
+                    ),
+                    ("x-codex-credits-balance".to_string(), balance.to_string()),
+                ]),
+                1_797_703_489,
+            )
+            .expect("Codex usage headers should parse")
+        };
+        assert!(!codex_rate_limit_metadata_exhausted(&headers(
+            "True",
+            "61382.642364"
+        )));
+        assert!(codex_rate_limit_metadata_exhausted(&headers("True", "0")));
+        assert!(codex_rate_limit_metadata_exhausted(&headers("False", "0")));
+
+        assert!(!codex_rate_limit_metadata_exhausted(&json!({
+            "credits_unlimited": true,
+            "limit_reached": true,
+            "primary_used_percent": 100
+        })));
+        // An explicit refusal wins even when credits are reported.
+        assert!(codex_rate_limit_metadata_exhausted(&json!({
+            "allowed": false,
+            "has_credits": true,
+            "credits_balance": 10
+        })));
+    }
+
+    #[test]
+    fn codex_websocket_rate_limit_event_keeps_its_credits() {
+        let parsed = parse_codex_websocket_rate_limits_response(
+            &json!({
+                "type": "codex.rate_limits",
+                "plan_type": "prolite",
+                "rate_limits": {
+                    "limit_reached": true,
+                    "primary": {"used_percent": 100, "window_minutes": 10080},
+                    "secondary": null
+                },
+                "credits": {
+                    "has_credits": true,
+                    "unlimited": false,
+                    "balance": "62312.6675490000"
+                }
+            }),
+            1_797_703_489,
+        )
+        .expect("rate-limit event should parse");
+
+        assert_eq!(parsed.get("has_credits"), Some(&json!(true)));
+        assert_eq!(parsed.get("credits_balance"), Some(&json!(62312.667549)));
+        assert!(!codex_rate_limit_metadata_exhausted(&parsed));
     }
 
     #[test]

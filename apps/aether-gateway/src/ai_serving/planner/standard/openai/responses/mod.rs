@@ -872,6 +872,16 @@ pub(crate) async fn maybe_build_responses_websocket_decision(
         .await
         {
             Ok(true) => {
+                tracing::warn!(
+                    event_name = "responses_websocket_candidate_quota_blocked",
+                    log_type = "ops",
+                    transport = "websocket",
+                    websocket = true,
+                    trace_id,
+                    provider_id = %transport.provider.id,
+                    key_id = payload.key_id.as_deref().unwrap_or("-"),
+                    "gateway skipped a Responses WebSocket candidate with an active Codex quota exclusion"
+                );
                 planning_lease.release().await;
                 continue;
             }

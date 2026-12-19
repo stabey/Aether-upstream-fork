@@ -15,7 +15,9 @@ use tracing::{info, warn};
 use crate::clock::current_unix_secs;
 use crate::{AppState, GatewayError};
 
-const CODEX_QUOTA_BREAKER_KEY_PREFIX: &str = "aether:codex:quota-breaker:v1";
+// v2: v1 entries could be installed for accounts still running on credits and
+// live until the plan window resets, so they must not be honored any more.
+const CODEX_QUOTA_BREAKER_KEY_PREFIX: &str = "aether:codex:quota-breaker:v2";
 const CODEX_QUOTA_BREAKER_FALLBACK_TTL_SECONDS: u64 = 300;
 const CODEX_QUOTA_BREAKER_MAX_TTL_SECONDS: u64 = 31 * 24 * 60 * 60;
 
@@ -348,6 +350,39 @@ mod tests {
         );
 
         assert_eq!(keys.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn account_running_on_credits_is_not_blocked() {
+        let state = AppState::new().expect("gateway state should build");
+        let headers =
+            BTreeMap::from([("chatgpt-account-id".to_string(), "account-123".to_string())]);
+        let report_context = json!({
+            "key_id": "key-first",
+            "provider_request_headers": headers,
+        });
+
+        assert!(!install_codex_quota_exhaustion_breaker(
+            &state,
+            Some(&report_context),
+            &json!({
+                "primary_used_percent": 100,
+                "primary_reset_after_seconds": 60,
+                "has_credits": true,
+                "credits_balance": 61382.642364,
+            }),
+            "response_headers",
+        )
+        .await
+        .expect("breaker evaluation should succeed"));
+        assert!(!codex_quota_breaker_blocks_candidate(
+            &state,
+            Some("codex"),
+            Some("key-first"),
+            &headers,
+        )
+        .await
+        .expect("breaker lookup should succeed"));
     }
 
     #[tokio::test]

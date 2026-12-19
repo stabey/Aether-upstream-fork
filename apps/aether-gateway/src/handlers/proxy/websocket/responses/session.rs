@@ -790,6 +790,15 @@ async fn bootstrap_responses_websocket(
                 reject_initial_previous_response(client_socket).await;
                 return None;
             }
+            warn!(
+                event_name = "responses_websocket_no_eligible_provider",
+                log_type = "ops",
+                transport = WEBSOCKET_LOG_TRANSPORT,
+                websocket = true,
+                trace_id = %context.trace_id,
+                requested_model = first_event.get("model").and_then(serde_json::Value::as_str).unwrap_or("-"),
+                "gateway rejected a Responses WebSocket turn because no candidate was eligible"
+            );
             send_gateway_error_with_status(
                 client_socket,
                 503,

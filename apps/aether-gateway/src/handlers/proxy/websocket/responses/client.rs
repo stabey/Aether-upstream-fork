@@ -981,6 +981,15 @@ async fn forward_replanned_response_create(
     {
         Ok(Some(decision)) => decision,
         Ok(None) => {
+            warn!(
+                event_name = "responses_websocket_no_eligible_provider",
+                log_type = "ops",
+                transport = WEBSOCKET_LOG_TRANSPORT,
+                websocket = true,
+                trace_id = %context.trace_id,
+                requested_model = %requested_model,
+                "gateway rejected a Responses WebSocket turn because no candidate was eligible"
+            );
             send_gateway_error_with_status(
                 client_socket,
                 503,

@@ -1217,11 +1217,12 @@ fn build_codex_quota_status_snapshot(
         && primary_windows.is_empty()
         && credits_unlimited != Some(true)
         && credits_has_credits == Some(false);
-    let exhausted_by_window =
-        !explicitly_available && usage_ratio.is_some_and(|value| value >= 1.0 - 1e-6);
-    let exhausted_by_signal = admin_provider_quota_pure::codex_rate_limit_metadata_exhausted(
-        &Value::Object(metadata.clone()),
-    );
+    let metadata_value = Value::Object(metadata.clone());
+    let exhausted_by_window = !explicitly_available
+        && !admin_provider_quota_pure::codex_credits_usable(&metadata_value)
+        && usage_ratio.is_some_and(|value| value >= 1.0 - 1e-6);
+    let exhausted_by_signal =
+        admin_provider_quota_pure::codex_rate_limit_metadata_exhausted(&metadata_value);
     let exhausted = exhausted_by_signal || exhausted_by_credits || exhausted_by_window;
 
     let mut credits = Map::new();
