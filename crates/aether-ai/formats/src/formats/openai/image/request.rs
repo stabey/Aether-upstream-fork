@@ -934,6 +934,18 @@ fn openai_image_model_family(model: &str) -> OpenAiImageModelFamily {
     }
 }
 
+/// A conversation model can call a hosted tool without changing model or
+/// converting its input into an Images prompt. Dedicated image models still
+/// use the Images API, including the existing Responses compatibility path.
+pub fn is_hosted_openai_image_tool(model: &str, body: &Map<String, Value>) -> bool {
+    !model.trim().is_empty()
+        && openai_image_model_family(model) == OpenAiImageModelFamily::Other
+        && body
+            .get("tools")
+            .and_then(Value::as_array)
+            .is_some_and(|tools| tools.iter().any(|tool| tool["type"] == "image_generation"))
+}
+
 pub(crate) fn insert_standard_openai_image_inputs(
     object: &mut Map<String, Value>,
     images: Vec<Value>,
@@ -1048,6 +1060,7 @@ fn project_codex_openai_image_api_request_body_with_max_generation_count(
                 | "quality"
                 | "size"
                 | "images"
+                | "output_format"
                 | "response_format"
                 | "stream"
         )
@@ -1077,6 +1090,10 @@ fn project_codex_openai_image_api_request_body_with_max_generation_count(
         return None;
     }
     projected.insert("prompt".to_string(), Value::String(prompt.to_string()));
+    if let Some(format) = object.get("output_format") {
+        // Already validated against the mapped model by the shared projection.
+        projected.insert("output_format".to_string(), format.clone());
+    }
     if let Some(background) =
         optional_codex_image_enum(object.get("background"), &["transparent", "opaque", "auto"])?
     {
@@ -2559,6 +2576,7 @@ mod tests {
                 "quality": "auto",
                 "size": "auto",
                 "stream": true,
+                "output_format": "webp",
                 "response_format": "b64_json"
             }),
             None,
@@ -2574,6 +2592,7 @@ mod tests {
             Some(json!({
                 "prompt": "generate image",
                 "background": "auto",
+                "output_format": "webp",
                 "model": "gpt-image-2",
                 "quality": "auto",
                 "size": "auto"
@@ -2623,7 +2642,6 @@ mod tests {
         for unsupported in [
             json!({"mask": "data:image/png;base64,bWFzaw=="}),
             json!({"input_fidelity": "high"}),
-            json!({"output_format": "png"}),
             json!({"partial_images": 1}),
             json!({"response_format": "url"}),
             json!({"user": "user-123"}),

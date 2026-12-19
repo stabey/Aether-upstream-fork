@@ -2063,6 +2063,13 @@ fn apply_codex_openai_responses_special_body_edits_with_source_model_and_capabil
     }
     if !is_openai_responses_compact_request(provider_api_format)
         && codex_openai_responses_tool_choice_references_image_generation(body_object)
+        && !crate::formats::openai::image::request::is_hosted_openai_image_tool(
+            body_object
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or(provider_model),
+            body_object,
+        )
     {
         body_object.insert(
             "model".to_string(),
@@ -4839,6 +4846,28 @@ mod tests {
             assert_eq!(provider_request_body["reasoning"]["effort"], "medium");
             assert_eq!(provider_request_body["reasoning"]["mode"], mode);
         }
+    }
+
+    #[test]
+    fn codex_hosted_image_tool_preserves_carrier_model_and_requested_format() {
+        let mut body = json!({
+            "model": "gpt-6.3-astra",
+            "input": [{"role":"user","content":[{"type":"input_text","text":"Draw a boat"}]}],
+            "tools": [{"type":"image_generation","action":"generate","output_format":"webp","size":"1024x1024"}],
+            "tool_choice": {"type":"image_generation"},
+            "store": false
+        });
+        let tools = body["tools"].clone();
+        apply_codex_openai_responses_special_body_edits(
+            &mut body,
+            "codex",
+            "openai:responses",
+            None,
+            None,
+        );
+        assert_eq!(body["model"], "gpt-6.3-astra");
+        assert_eq!(body["tools"], tools);
+        assert_eq!(body["tool_choice"], json!({"type":"image_generation"}));
     }
 
     #[test]

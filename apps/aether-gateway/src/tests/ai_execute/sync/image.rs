@@ -754,6 +754,8 @@ fn gateway_executes_codex_image_sync_via_local_decision_gate_after_oauth_refresh
 }
 
 async fn gateway_executes_codex_image_sync_via_local_decision_gate_after_oauth_refresh_impl() {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const WEBP: &str = "UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==";
     #[derive(Debug, Clone)]
     struct SeenExecutionRuntimeSyncRequest {
         trace_id: String,
@@ -786,8 +788,8 @@ async fn gateway_executes_codex_image_sync_via_local_decision_gate_after_oauth_r
             true,
             false,
             Some(serde_json::json!(["openai", "codex"])),
-            Some(serde_json::json!(["openai:image"])),
-            Some(serde_json::json!(["gpt-image-2"])),
+            Some(serde_json::json!(["openai:image", "openai:responses"])),
+            Some(serde_json::json!(["gpt-image-2", "gpt-6.3-astra"])),
             api_key_id.to_string(),
             Some("default".to_string()),
             true,
@@ -797,8 +799,8 @@ async fn gateway_executes_codex_image_sync_via_local_decision_gate_after_oauth_r
             Some(5),
             Some(4_102_444_800_i64),
             Some(serde_json::json!(["openai", "codex"])),
-            Some(serde_json::json!(["openai:image"])),
-            Some(serde_json::json!(["gpt-image-2"])),
+            Some(serde_json::json!(["openai:image", "openai:responses"])),
+            Some(serde_json::json!(["gpt-image-2", "gpt-6.3-astra"])),
         )
         .expect("auth snapshot should build")
     }
@@ -865,13 +867,27 @@ async fn gateway_executes_codex_image_sync_via_local_decision_gate_after_oauth_r
         )
     }
 
-    fn sample_provider_catalog_endpoint() -> StoredProviderCatalogEndpoint {
+    fn astra_candidate(kind: &str) -> StoredMinimalCandidateSelectionRow {
+        let mut row = sample_candidate_row();
+        row.endpoint_id = format!("endpoint-codex-{kind}-local-1");
+        row.endpoint_api_format = format!("openai:{kind}");
+        row.endpoint_kind = Some(kind.to_string());
+        row.key_api_formats = Some(vec!["openai:image".into(), "openai:responses".into()]);
+        row.model_id = "model-astra".into();
+        row.global_model_id = "global-model-astra".into();
+        row.global_model_name = "gpt-6.3-astra".into();
+        row.model_provider_model_name = row.global_model_name.clone();
+        row.model_provider_model_mappings = None;
+        row
+    }
+
+    fn sample_provider_catalog_endpoint(kind: &str) -> StoredProviderCatalogEndpoint {
         StoredProviderCatalogEndpoint::new(
-            "endpoint-codex-image-local-1".to_string(),
+            format!("endpoint-codex-{kind}-local-1"),
             "provider-codex-image-local-1".to_string(),
-            "openai:image".to_string(),
+            format!("openai:{kind}"),
             Some("openai".to_string()),
-            Some("image".to_string()),
+            Some(kind.to_string()),
             true,
         )
         .expect("endpoint should build")
@@ -904,7 +920,7 @@ async fn gateway_executes_codex_image_sync_via_local_decision_gate_after_oauth_r
         )
         .expect("key should build")
         .with_transport_fields(
-            Some(serde_json::json!(["openai:image"])),
+            Some(serde_json::json!(["openai:image", "openai:responses"])),
             encrypt_python_fernet_plaintext(DEVELOPMENT_ENCRYPTION_KEY, "__placeholder__")
                 .expect("placeholder api key should encrypt"),
             Some(encrypted_auth_config),
@@ -994,15 +1010,40 @@ async fn gateway_executes_codex_image_sync_via_local_decision_gate_after_oauth_r
                         .and_then(|value| value.as_bool())
                         .unwrap_or(false),
                 });
+                if payload["url"].as_str().is_some_and(|url| url.ends_with("/responses")) {
+                    let event = json!({
+                        "type":"response.completed",
+                        "response":{
+                            "id":"resp_astra","object":"response","status":"completed",
+                            "model":"gpt-6.3-astra",
+                            "output":[{"id":"ig_native","type":"image_generation_call",
+                                "status":"completed","result":WEBP,"output_format":"webp"}]
+                        }
+                    });
+                    return Json(json!({
+                        "request_id": payload["request_id"], "status_code": 200,
+                        "headers":{"content-type":"text/event-stream"},
+                        "body":{"body_bytes_b64":base64::engine::general_purpose::STANDARD.encode(
+                            format!("event: response.completed\ndata: {event}\n\n")
+                        )}
+                    }));
+                }
+                let webp = payload["body"]["json_body"]["output_format"] == "webp";
                 Json(json!({
-                    "request_id": "trace-codex-image-local-123",
+                    "request_id": payload["request_id"],
                     "status_code": 200,
                     "headers": {
                         "content-type": "application/json"
                     },
                     "body": {
                         "body_bytes_b64": base64::engine::general_purpose::STANDARD.encode(
-                            r#"{"created":1776839946,"data":[{"b64_json":"aGVsbG8=","revised_prompt":"水墨视觉海报"}],"usage":{"input_tokens":171,"output_tokens":1372,"total_tokens":1543}}"#
+                            json!({
+                                "created":1776839946,
+                                "model":"gpt-image-2-codex",
+                                "output_format": if webp { "webp" } else { "png" },
+                                "data":[{"b64_json": if webp { WEBP } else { PNG }, "revised_prompt":"水墨视觉海报"}],
+                                "usage":{"input_tokens":171,"output_tokens":1372,"total_tokens":1543}
+                            }).to_string()
                         )
                     },
                     "telemetry": {
@@ -1021,10 +1062,15 @@ async fn gateway_executes_codex_image_sync_via_local_decision_gate_after_oauth_r
     let candidate_selection_repository =
         Arc::new(InMemoryMinimalCandidateSelectionReadRepository::seed(vec![
             sample_candidate_row(),
+            astra_candidate("image"),
+            astra_candidate("responses"),
         ]));
     let provider_catalog_repository = Arc::new(InMemoryProviderCatalogReadRepository::seed(
         vec![sample_provider_catalog_provider()],
-        vec![sample_provider_catalog_endpoint()],
+        vec![
+            sample_provider_catalog_endpoint("image"),
+            sample_provider_catalog_endpoint("responses"),
+        ],
         vec![sample_provider_catalog_key()],
     ));
 
@@ -1067,7 +1113,7 @@ async fn gateway_executes_codex_image_sync_via_local_decision_gate_after_oauth_r
     assert_eq!(response.status(), StatusCode::OK);
     let response_json: serde_json::Value = response.json().await.expect("body should parse");
     assert_eq!(response_json["created"], 1776839946);
-    assert_eq!(response_json["data"][0]["b64_json"], "aGVsbG8=");
+    assert_eq!(response_json["data"][0]["b64_json"], PNG);
     assert_eq!(response_json["data"][0]["revised_prompt"], "水墨视觉海报");
     assert_eq!(response_json["usage"]["input_tokens"], 171);
     assert_eq!(response_json["usage"]["output_tokens"], 1372);
@@ -1132,6 +1178,82 @@ async fn gateway_executes_codex_image_sync_via_local_decision_gate_after_oauth_r
         assert!(seen_execution_runtime_request.headers.get(header).is_none());
     }
     assert!(!seen_execution_runtime_request.plan_stream);
+
+    // An Images-only provider still returns data[]. Relay its WebP bytes
+    // unchanged and project the envelope to match each client API.
+    for (path, body, image_pointer) in [
+        (
+            "responses",
+            json!({
+                "model": "gpt-image-2",
+                "store": false,
+                "input": [{"role":"user","content":[{"type":"input_text","text":"Draw a boat"}]}],
+                "tools": [{"type":"image_generation","action":"generate","size":"1024x1024","output_format":"webp"}],
+                "tool_choice": {"type":"image_generation"}
+            }),
+            "/output/0/result",
+        ),
+        (
+            "images/generations",
+            json!({
+                "model": "gpt-image-2", "prompt": "Draw a boat",
+                "size": "1024x1024", "output_format": "webp"
+            }),
+            "/data/0/b64_json",
+        ),
+    ] {
+        let response = reqwest::Client::new()
+            .post(format!("{gateway_url}/v1/{path}"))
+            .bearer_auth(client_api_key)
+            .json(&body)
+            .send()
+            .await
+            .expect("image request");
+        let status = response.status();
+        let result: serde_json::Value = response.json().await.expect("image response");
+        assert_eq!(status, StatusCode::OK, "{path}: {result}");
+        if path == "responses" {
+            assert_eq!(result["object"], "response", "{result}");
+            assert_eq!(result["output"][0]["type"], "image_generation_call");
+            assert_eq!(result["output"][0]["output_format"], "webp");
+            assert!(result.get("data").is_none());
+        }
+        assert_eq!(
+            result
+                .pointer(image_pointer)
+                .and_then(|value| value.as_str()),
+            Some(WEBP)
+        );
+        let upstream = seen_execution_runtime.lock().unwrap().clone().unwrap();
+        assert!(upstream.url.ends_with("/images/generations"));
+        assert_eq!(upstream.body["output_format"], "webp");
+        assert_eq!(upstream.body["size"], "1024x1024");
+    }
+
+    // With both endpoints present, OMP's forced tool must stay on the
+    // declared carrier model. Codex streams the result to a sync client.
+    let body = json!({
+        "model": "gpt-6.3-astra", "store": false,
+        "input": [{"role":"user","content":[{"type":"input_text","text":"Draw a boat"}]}],
+        "tools": [{"type":"image_generation","action":"generate","size":"1024x1024","output_format":"webp"}],
+        "tool_choice": {"type":"image_generation"}
+    });
+    let response = reqwest::Client::new()
+        .post(format!("{gateway_url}/v1/responses"))
+        .bearer_auth(client_api_key)
+        .json(&body)
+        .send()
+        .await
+        .expect("native image request");
+    let status = response.status();
+    let result: serde_json::Value = response.json().await.expect("native response");
+    let upstream = seen_execution_runtime.lock().unwrap().clone().unwrap();
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert!(upstream.url.ends_with("/responses"), "{}", upstream.url);
+    assert_eq!(upstream.body["model"], body["model"]);
+    assert_eq!(upstream.body["tools"], body["tools"]);
+    assert_eq!(upstream.body["tool_choice"], body["tool_choice"]);
+    assert_eq!(result["output"][0]["result"], WEBP);
 
     let persisted_transport_state =
         crate::data::GatewayDataState::with_provider_transport_reader_for_tests(

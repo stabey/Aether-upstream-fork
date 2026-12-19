@@ -336,6 +336,23 @@ pub fn maybe_build_openai_responses_cross_format_sync_product_from_normalized_pa
     let normalized_client_api_format =
         normalize_openai_responses_family_api_format(&client_api_format);
 
+    if provider_api_format == "openai:image" && normalized_client_api_format == "openai:responses" {
+        let Some(provider_body) = body_json.filter(|value| value["data"].is_array()) else {
+            return Ok(None);
+        };
+        let Some(client_body_json) = provider_body.as_object().and_then(|response| {
+            super::sync_to_stream::openai_image_responses_body(response, Some(report_context))
+        }) else {
+            return Err(AiSurfaceFinalizeError::new(
+                "Images response has no usable output",
+            ));
+        };
+        return Ok(Some(StandardCrossFormatSyncProduct {
+            client_body_json,
+            provider_body_json: provider_body.clone(),
+        }));
+    }
+
     if !matches!(
         normalized_client_api_format.as_str(),
         "openai:responses" | "openai:responses:compact"

@@ -405,7 +405,18 @@ pub(crate) async fn build_local_openai_responses_image_candidate_attempt_source<
         input.required_capabilities.as_ref(),
         LocalCandidatePersistencePolicyKind::OpenAiResponsesDecision,
     );
-    let preselection = preselect_local_execution_candidates_for_api_formats_with_serving(
+    // An explicit tool choice selects a tool, not a different API. Prefer the
+    // original Responses transport for hosted tools and retain the Images
+    // bridge for image-only models and providers without native Responses.
+    let hosted = spec_metadata.api_format == "openai:responses"
+        && body_json.as_object().is_some_and(|body| {
+            crate::ai_serving::is_hosted_openai_image_tool(&input.requested_model, body)
+        });
+    let mut formats = vec!["openai:image".to_string()];
+    if hosted {
+        formats.insert(0, "openai:responses".to_string());
+    }
+    let mut preselection = preselect_local_execution_candidates_for_api_formats_with_serving(
         planner_state,
         &input.model_directive_policy,
         spec_metadata.api_format,
@@ -418,9 +429,20 @@ pub(crate) async fn build_local_openai_responses_image_candidate_attempt_source<
         input.client_session_affinity.as_ref(),
         true,
         LocalCandidatePreselectionKeyMode::ProviderEndpointKeyModelAndApiFormat,
-        vec!["openai:image".to_string()],
+        formats,
     )
     .await?;
+    let native = |candidate: &SchedulerMinimalCandidateSelectionCandidate| {
+        candidate
+            .endpoint_api_format
+            .eq_ignore_ascii_case("openai:responses")
+    };
+    let resolution_mode = if hosted && preselection.candidates.iter().any(native) {
+        preselection.candidates.retain(native);
+        LocalCandidateResolutionMode::Standard
+    } else {
+        LocalCandidateResolutionMode::WithoutTransportPairGate
+    };
 
     Ok(build_local_execution_candidate_attempt_source_with_serving(
         planner_state,
@@ -436,7 +458,7 @@ pub(crate) async fn build_local_openai_responses_image_candidate_attempt_source<
         persistence_policy,
         preselection.candidates,
         preselection.skipped_candidates,
-        LocalCandidateResolutionMode::WithoutTransportPairGate,
+        resolution_mode,
         move |eligible| {
             let provider_api_format = eligible.provider_api_format.clone();
             let (execution_strategy, conversion_mode) = ai_local_execution_contract_for_formats(

@@ -312,30 +312,13 @@ fn maybe_bridge_openai_image_sync_json_to_responses_stream(
     let Some(response) = provider_body_json.as_ref().as_object() else {
         return Ok(None);
     };
-    let outputs = collect_openai_image_outputs(response, report_context);
-    if outputs.is_empty() {
+    let Some(response_object) = openai_image_responses_body(response, report_context) else {
         return Ok(None);
-    }
-
-    let response_id = openai_image_bridge_response_id(response, report_context, "resp-image");
-    let model = openai_image_bridge_response_model(response, report_context);
-    let mut response_output = Vec::new();
-    for (index, output) in outputs.iter().enumerate() {
-        response_output.push(output.responses_image_generation_item(&response_id, index));
-    }
-
-    let mut response_object = Map::new();
-    response_object.insert("id".to_string(), Value::String(response_id.clone()));
-    response_object.insert("object".to_string(), Value::String("response".to_string()));
-    response_object.insert("model".to_string(), Value::String(model));
-    response_object.insert("status".to_string(), Value::String("completed".to_string()));
-    response_object.insert("output".to_string(), Value::Array(response_output.clone()));
-    if let Some(created) = response.get("created").and_then(Value::as_i64) {
-        response_object.insert("created_at".to_string(), json!(created));
-    }
-    if let Some(usage) = response.get("usage").filter(|value| value.is_object()) {
-        response_object.insert("usage".to_string(), usage.clone());
-    }
+    };
+    let Some(response_output) = response_object["output"].as_array() else {
+        return Ok(None);
+    };
+    let image_count = response_output.len() as u64;
 
     let mut sse_body = Vec::new();
     for (index, item) in response_output.iter().enumerate() {
@@ -352,11 +335,10 @@ fn maybe_bridge_openai_image_sync_json_to_responses_stream(
         Some("response.completed"),
         &json!({
             "type": "response.completed",
-            "response": Value::Object(response_object),
+            "response": response_object,
         }),
     )?);
 
-    let image_count = outputs.len() as u64;
     Ok(Some(SyncToStreamBridgeOutcome {
         sse_body,
         terminal_summary: Some(openai_image_terminal_summary(
@@ -366,6 +348,40 @@ fn maybe_bridge_openai_image_sync_json_to_responses_stream(
         )),
         response_history_record: None,
     }))
+}
+
+/// An Images upstream returns data[], while a Responses client consumes
+/// image_generation_call items in output[] for both JSON and SSE.
+pub(super) fn openai_image_responses_body(
+    response: &Map<String, Value>,
+    report_context: Option<&Value>,
+) -> Option<Value> {
+    let outputs = collect_openai_image_outputs(response, report_context);
+    if outputs.is_empty() {
+        return None;
+    }
+    let id = openai_image_bridge_response_id(response, report_context, "resp-image");
+    let model = report_context
+        .and_then(|ctx| ctx.get("model"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| openai_image_bridge_response_model(response, report_context));
+    let items = outputs
+        .into_iter()
+        .enumerate()
+        .map(|(index, output)| output.responses_image_generation_item(&id, index))
+        .collect();
+    let mut body = json!({"id": id, "object": "response", "model": model, "status": "completed"});
+    body["output"] = Value::Array(items);
+    if let Some(created) = response.get("created").and_then(Value::as_i64) {
+        body["created_at"] = json!(created);
+    }
+    if let Some(usage) = response.get("usage").filter(|value| value.is_object()) {
+        body["usage"] = usage.clone();
+    }
+    Some(body)
 }
 
 #[derive(Clone, Debug)]
@@ -486,13 +502,14 @@ fn collect_openai_image_outputs(
         .into_iter()
         .flatten()
         .filter_map(Value::as_object)
-        .filter_map(|item| openai_image_output_from_item(item, report_context))
+        .filter_map(|item| openai_image_output_from_item(item, response, report_context))
         .take(MAX_OPENAI_IMAGE_OUTPUTS)
         .collect()
 }
 
 fn openai_image_output_from_item(
     item: &Map<String, Value>,
+    response: &Map<String, Value>,
     report_context: Option<&Value>,
 ) -> Option<OpenAiImageOutput> {
     let b64_json = extract_openai_image_sync_b64_json(item);
@@ -508,6 +525,7 @@ fn openai_image_output_from_item(
     let output_format = item
         .get("output_format")
         .or_else(|| item.get("format"))
+        .or_else(|| response.get("output_format"))
         .and_then(Value::as_str)
         .and_then(normalize_openai_image_output_format)
         .map(ToOwned::to_owned)

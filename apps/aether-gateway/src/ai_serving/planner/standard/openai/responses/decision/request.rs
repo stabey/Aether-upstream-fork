@@ -1550,9 +1550,8 @@ async fn resolve_openai_responses_to_openai_image_payload_parts(
         );
     }
 
-    let (execution_strategy, conversion_mode) =
-        ai_local_execution_contract_for_formats(spec_metadata.api_format, provider_api_format);
-
+    // Images is outside the standard text conversion matrix. This route has
+    // already projected the tool request and must also project the result.
     Some(LocalOpenAiResponsesCandidatePayloadParts {
         auth_header: prepared_candidate.auth_header,
         auth_value: prepared_candidate.auth_value,
@@ -1561,8 +1560,8 @@ async fn resolve_openai_responses_to_openai_image_payload_parts(
         provider_request_body,
         provider_request_headers,
         upstream_url,
-        execution_strategy,
-        conversion_mode,
+        execution_strategy: ExecutionStrategy::LocalCrossFormat,
+        conversion_mode: ConversionMode::Bidirectional,
         is_antigravity: false,
         envelope_name: None,
         upstream_is_stream,
