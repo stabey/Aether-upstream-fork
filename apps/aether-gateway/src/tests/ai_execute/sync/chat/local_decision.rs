@@ -830,7 +830,7 @@ async fn gateway_executes_openai_chat_sync_with_regex_model_mapping_in_execution
             key_auth_type: "api_key".to_string(),
             key_is_active: true,
             key_api_formats: Some(vec!["openai:chat".to_string()]),
-            key_allowed_models: Some(vec!["gpt-5.4".to_string()]),
+            key_allowed_models: Some(vec!["gpt-5-upstream".to_string()]),
             key_capabilities: None,
             key_internal_priority: 5,
             key_global_priority_by_format: Some(serde_json::json!({"openai:chat": 1})),
@@ -915,7 +915,7 @@ async fn gateway_executes_openai_chat_sync_with_regex_model_mapping_in_execution
             None,
             None,
             Some(serde_json::json!({"openai:chat": 1})),
-            Some(serde_json::json!(["gpt-5.4"])),
+            Some(serde_json::json!(["gpt-5-upstream"])),
             None,
             None,
             None,
@@ -1036,7 +1036,12 @@ async fn gateway_executes_openai_chat_sync_with_regex_model_mapping_in_execution
         .expect("mutex should lock")
         .clone()
         .expect("execution runtime sync should be captured");
-    assert_eq!(seen_execution_runtime_request.model, "gpt-5.4");
+    // Since 95d814f0e an account's allowed_models only names the pre-mapping
+    // provider model, so it no longer picks an upstream variant itself.
+    assert_eq!(
+        seen_execution_runtime_request.model,
+        "gpt-5-canonical-upstream"
+    );
     assert_eq!(
         seen_execution_runtime_request.authorization,
         "Bearer sk-upstream-openai-regex"

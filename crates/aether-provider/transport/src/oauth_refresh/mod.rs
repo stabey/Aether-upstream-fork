@@ -725,6 +725,7 @@ impl LocalOAuthRefreshCoordinator {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn resolve_with_result_mode(
         &self,
         executor: &dyn LocalOAuthHttpExecutor,

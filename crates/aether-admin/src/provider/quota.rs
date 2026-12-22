@@ -2764,7 +2764,7 @@ pub fn codex_credits_usable(value: &serde_json::Value) -> bool {
         && value
             .get("credits_balance")
             .and_then(coerce_json_f64)
-            .map_or(true, |balance| balance > 0.0)
+            .is_none_or(|balance| balance > 0.0)
 }
 
 fn codex_write_credits(
