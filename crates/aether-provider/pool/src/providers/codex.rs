@@ -10,11 +10,12 @@ use crate::provider::{
     ProviderPoolMemberInput,
 };
 use crate::quota::{
-    provider_pool_codex_metadata_has_account_quota, provider_pool_current_unix_secs,
-    provider_pool_json_bool, provider_pool_json_f64, provider_pool_member_quota_snapshot,
-    provider_pool_metadata_bucket, provider_pool_model_quota_exhausted,
-    provider_pool_quota_snapshot_exhausted_decision, provider_pool_reset_deadline_elapsed,
-    provider_pool_source_account_quota_exhausted, provider_pool_timestamp_unix_secs,
+    provider_pool_codex_credits_usable, provider_pool_codex_metadata_has_account_quota,
+    provider_pool_current_unix_secs, provider_pool_json_bool, provider_pool_json_f64,
+    provider_pool_member_quota_snapshot, provider_pool_metadata_bucket,
+    provider_pool_model_quota_exhausted, provider_pool_quota_snapshot_exhausted_decision,
+    provider_pool_reset_deadline_elapsed, provider_pool_source_account_quota_exhausted,
+    provider_pool_timestamp_unix_secs,
 };
 use crate::quota_refresh::ProviderPoolQuotaRequestSpec;
 
@@ -61,9 +62,9 @@ impl ProviderPoolAdapter for CodexProviderPoolAdapter {
         if let Some(quota_snapshot) =
             provider_pool_member_quota_snapshot(input.key, input.provider_type)
         {
-            let explicitly_exhausted = provider_pool_json_bool(quota_snapshot.get("allowed"))
-                == Some(false)
-                || provider_pool_json_bool(quota_snapshot.get("limit_reached")) == Some(true);
+            let explicitly_exhausted = !provider_pool_codex_credits_usable(quota_snapshot)
+                && (provider_pool_json_bool(quota_snapshot.get("allowed")) == Some(false)
+                    || provider_pool_json_bool(quota_snapshot.get("limit_reached")) == Some(true));
             if explicitly_exhausted {
                 let observed_at = provider_pool_timestamp_unix_secs(
                     quota_snapshot
@@ -119,8 +120,9 @@ fn codex_explicit_quota_block_active(
         return provider_pool_metadata_bucket(key.upstream_metadata.as_ref(), provider_type)
             .is_some_and(codex_explicit_quota_block_from_bucket);
     };
-    let explicitly_blocked = provider_pool_json_bool(quota_snapshot.get("allowed")) == Some(false)
-        || provider_pool_json_bool(quota_snapshot.get("limit_reached")) == Some(true);
+    let explicitly_blocked = !provider_pool_codex_credits_usable(quota_snapshot)
+        && (provider_pool_json_bool(quota_snapshot.get("allowed")) == Some(false)
+            || provider_pool_json_bool(quota_snapshot.get("limit_reached")) == Some(true));
     if !explicitly_blocked {
         return false;
     }
@@ -135,8 +137,9 @@ fn codex_explicit_quota_block_active(
 }
 
 fn codex_explicit_quota_block_from_bucket(bucket: &Map<String, Value>) -> bool {
-    (provider_pool_json_bool(bucket.get("allowed")) == Some(false)
-        || provider_pool_json_bool(bucket.get("limit_reached")) == Some(true))
+    !provider_pool_codex_credits_usable(bucket)
+        && (provider_pool_json_bool(bucket.get("allowed")) == Some(false)
+            || provider_pool_json_bool(bucket.get("limit_reached")) == Some(true))
         && !["primary", "secondary"]
             .into_iter()
             .any(|prefix| codex_window_reset_elapsed(bucket, prefix))
@@ -336,6 +339,10 @@ fn codex_window_used_percent_exhausted(bucket: &Map<String, Value>, prefix: &str
 }
 
 pub(crate) fn quota_exhausted_from_bucket(bucket: &Map<String, Value>) -> bool {
+    // Usable credits pay past spent windows even after `allowed: false`.
+    if provider_pool_codex_credits_usable(bucket) {
+        return false;
+    }
     let allowed = provider_pool_json_bool(bucket.get("allowed"));
     let limit_reached = provider_pool_json_bool(bucket.get("limit_reached"));
     if allowed == Some(false) || limit_reached == Some(true) {

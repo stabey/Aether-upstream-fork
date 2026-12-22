@@ -1701,6 +1701,59 @@ mod tests {
     }
 
     #[test]
+    fn codex_usable_credits_outrank_a_spent_plan_window_refusal() {
+        // Observed 2026-12-22: upstream reported `allowed: false` with the
+        // weekly window spent, yet kept serving the turn and billing credits.
+        let service = ProviderPoolService::with_builtin_adapters();
+        let metadata = json!({
+            "updated_at": 300,
+            "allowed": false,
+            "limit_reached": true,
+            "primary_used_percent": 100.0,
+            "has_credits": true,
+            "credits_balance": 60050.711394
+        });
+        let mut key = sample_key(Some(json!({ "codex": metadata })));
+        // A snapshot materialized by the old rule still says exhausted.
+        key.status_snapshot = Some(json!({
+            "quota": {
+                "provider_type": "codex",
+                "observed_at": 300,
+                "exhausted": true,
+                "allowed": false,
+                "limit_reached": true,
+                "credits": { "has_credits": true, "balance": 60050.711394 },
+                "windows": [{ "code": "weekly", "used_ratio": 1.0 }]
+            }
+        }));
+        for model in [None, Some("gpt-6.3-astra")] {
+            assert!(
+                !service
+                    .member_signals("codex", &key, None, model)
+                    .quota_exhausted,
+                "model={model:?}"
+            );
+        }
+
+        for (has_credits, balance) in [(true, 0.0), (false, 0.0)] {
+            let key = sample_key(Some(json!({ "codex": {
+                "updated_at": 300,
+                "allowed": false,
+                "limit_reached": true,
+                "primary_used_percent": 100.0,
+                "has_credits": has_credits,
+                "credits_balance": balance
+            }})));
+            assert!(
+                service
+                    .member_signals("codex", &key, None, Some("gpt-6.3-astra"))
+                    .quota_exhausted,
+                "has_credits={has_credits}, balance={balance}"
+            );
+        }
+    }
+
+    #[test]
     fn codex_model_quota_honors_latest_account_refusal_without_blocking_spark() {
         let service = ProviderPoolService::with_builtin_adapters();
         for include_window in [false, true] {

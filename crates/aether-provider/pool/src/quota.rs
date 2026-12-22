@@ -251,6 +251,11 @@ fn provider_pool_codex_account_quota_signal(
 ) -> Option<bool> {
     let allowed = provider_pool_json_bool(source.get("allowed"));
     let limit_reached = provider_pool_json_bool(source.get("limit_reached"));
+    // Upstream keeps serving and billing usable credits after it reports a
+    // spent plan window with `allowed: false` / `limit_reached: true`.
+    if provider_pool_codex_credits_usable(source) {
+        return Some(false);
+    }
     if allowed == Some(false) || limit_reached == Some(true) {
         let reset_elapsed = provider_pool_current_unix_secs().is_some_and(|now| {
             provider_pool_reset_deadline_elapsed(source, observed_at, now)
@@ -274,6 +279,25 @@ fn provider_pool_codex_account_quota_signal(
         return (!reset_elapsed).then_some(true);
     }
     (allowed == Some(true) || limit_reached == Some(false)).then_some(false)
+}
+
+/// Whether Codex quota data reports credits that can pay past the plan
+/// windows. Raw metadata stores them flat (`has_credits`, `credits_balance`,
+/// `credits_unlimited`); materialized snapshots nest them under `credits`.
+pub(crate) fn provider_pool_codex_credits_usable(source: &Map<String, Value>) -> bool {
+    let nested = source.get("credits").and_then(Value::as_object);
+    let field = |flat: &str, nested_key: &str| {
+        source
+            .get(flat)
+            .filter(|value| !value.is_null())
+            .or_else(|| nested.and_then(|credits| credits.get(nested_key)))
+    };
+    if provider_pool_json_bool(field("credits_unlimited", "unlimited")) == Some(true) {
+        return true;
+    }
+    provider_pool_json_bool(field("has_credits", "has_credits")) == Some(true)
+        && provider_pool_json_f64(field("credits_balance", "balance"))
+            .is_none_or(|balance| balance > 0.0)
 }
 
 fn provider_pool_should_replace_model_quota_resolution(
@@ -991,6 +1015,14 @@ pub(crate) fn provider_pool_quota_snapshot_exhausted_decision(
         return None;
     }
     let exhausted = provider_pool_json_bool(quota_snapshot.get("exhausted"))?;
+    // Snapshots written before credits outranked `allowed: false` can still
+    // say exhausted while the account keeps paying with credits.
+    if exhausted
+        && provider_type.trim().eq_ignore_ascii_case("codex")
+        && provider_pool_codex_credits_usable(quota_snapshot)
+    {
+        return Some(false);
+    }
     if exhausted {
         let now_unix_secs = provider_pool_current_unix_secs();
         let snapshot_observed_at =

@@ -15,9 +15,10 @@ use tracing::{info, warn};
 use crate::clock::current_unix_secs;
 use crate::{AppState, GatewayError};
 
-// v2: v1 entries could be installed for accounts still running on credits and
-// live until the plan window resets, so they must not be honored any more.
-const CODEX_QUOTA_BREAKER_KEY_PREFIX: &str = "aether:codex:quota-breaker:v2";
+// v3: v1 and v2 entries could be installed for accounts still running on
+// credits (v2 still trusted `allowed: false` over usable credits) and live
+// until the plan window resets, so they must not be honored any more.
+const CODEX_QUOTA_BREAKER_KEY_PREFIX: &str = "aether:codex:quota-breaker:v3";
 const CODEX_QUOTA_BREAKER_FALLBACK_TTL_SECONDS: u64 = 300;
 const CODEX_QUOTA_BREAKER_MAX_TTL_SECONDS: u64 = 31 * 24 * 60 * 60;
 

@@ -2735,11 +2735,16 @@ fn parse_codex_websocket_quota_event(
 pub fn codex_rate_limit_metadata_exhausted(value: &serde_json::Value) -> bool {
     let allowed = value.get("allowed").and_then(coerce_json_bool);
     let limit_reached = value.get("limit_reached").and_then(coerce_json_bool);
-    if allowed == Some(false) {
-        return true;
-    }
+    // Usable credits pay for requests past a spent plan window. Upstream
+    // reports `allowed: false` once the window is spent even while it keeps
+    // serving and billing credits (observed 2026-12-22), so the flag alone
+    // does not make the account unusable. A real refusal arrives as a
+    // `usage_limit_reached` error, which callers handle separately.
     if codex_credits_usable(value) {
         return false;
+    }
+    if allowed == Some(false) {
+        return true;
     }
     if limit_reached == Some(true) {
         return true;
@@ -7392,11 +7397,21 @@ mod tests {
             "limit_reached": true,
             "primary_used_percent": 100
         })));
-        // An explicit refusal wins even when credits are reported.
+        // Upstream keeps serving on credits after reporting `allowed: false`.
+        assert!(!codex_rate_limit_metadata_exhausted(&json!({
+            "allowed": false,
+            "limit_reached": true,
+            "has_credits": true,
+            "credits_balance": 60050.711394
+        })));
         assert!(codex_rate_limit_metadata_exhausted(&json!({
             "allowed": false,
             "has_credits": true,
-            "credits_balance": 10
+            "credits_balance": 0
+        })));
+        assert!(codex_rate_limit_metadata_exhausted(&json!({
+            "allowed": false,
+            "has_credits": false
         })));
     }
 
