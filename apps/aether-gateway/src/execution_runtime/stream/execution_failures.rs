@@ -612,7 +612,7 @@ pub(super) async fn handle_prefetch_provider_private_stream_error(
         LocalFailoverDecision::RetryNextCandidate
     ) {
         let failure_disposition = crate::orchestration::classify_plan_failure_disposition(
-            &plan,
+            plan,
             failure_analysis.classification,
             status_code,
         );
@@ -729,7 +729,7 @@ pub(super) async fn handle_prefetch_stream_failure(
         )
     {
         let failure_disposition = crate::orchestration::classify_plan_failure_disposition(
-            &plan,
+            plan,
             failure_analysis.classification,
             payload.status_code,
         );
