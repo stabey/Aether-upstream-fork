@@ -691,15 +691,24 @@ mod tests {
             (None, None),
             (Some(vec!["claude-sonnet".to_string()]), None),
             (
-                Some(vec!["claude-sonnet".to_string(), "claude-sonnet-high".to_string()]),
+                Some(vec![
+                    "claude-sonnet".to_string(),
+                    "claude-sonnet-high".to_string(),
+                ]),
                 None,
             ),
             (
                 Some(vec!["claude-sonnet-high".to_string()]),
                 Some("key_model_disabled"),
             ),
-            (Some(vec!["client-alias".to_string()]), Some("key_model_disabled")),
-            (Some(vec!["mapping-alias".to_string()]), Some("key_model_disabled")),
+            (
+                Some(vec!["client-alias".to_string()]),
+                Some("key_model_disabled"),
+            ),
+            (
+                Some(vec!["mapping-alias".to_string()]),
+                Some("key_model_disabled"),
+            ),
             (Some(Vec::new()), Some("key_model_disabled")),
         ] {
             transport.key.allowed_models = allowed_models;

@@ -348,9 +348,8 @@ pub(crate) fn apply_provider_request_routing_policy_to_decision_with_websocket_m
     // silently undo the variant/account decision made during preselection.
     if provider_type.eq_ignore_ascii_case("antigravity") {
         if let Some(mapped_model) = decision.mapped_model.as_deref() {
-            let had_original_envelope_thinking = original_provider_request_body
-                .as_ref()
-                .is_some_and(|orig| {
+            let had_original_envelope_thinking =
+                original_provider_request_body.as_ref().is_some_and(|orig| {
                     orig.pointer("/request/generationConfig/thinkingConfig")
                         .is_some()
                         || orig

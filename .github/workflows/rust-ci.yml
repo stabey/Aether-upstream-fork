@@ -11,6 +11,7 @@ on:
   push:
     branches:
       - master
+      - "integration/**"
       - main
     paths:
       - "Cargo.toml"
@@ -80,6 +81,9 @@ env:
   CARGO_PROFILE_DEV_DEBUG: 0
   CARGO_PROFILE_TEST_DEBUG: 0
   CARGO_TERM_COLOR: always
+  # Production Tokio workers run on 8 MiB stacks (GATEWAY_TOKIO_WORKER_STACK_SIZE_BYTES);
+  # libtest threads default to 2 MiB, which the Responses WebSocket e2e flow overflows.
+  RUST_MIN_STACK: 8388608
 
 jobs:
   changes:

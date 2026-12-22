@@ -215,7 +215,10 @@ mod tests {
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].provider_id, "provider-1");
         assert_eq!(candidates[0].selected_provider_model_name, "gpt-5-canary-1");
-        assert_eq!(candidates[0].permission_provider_model_name, "gpt-5-upstream-1");
+        assert_eq!(
+            candidates[0].permission_provider_model_name,
+            "gpt-5-upstream-1"
+        );
     }
 
     #[test]

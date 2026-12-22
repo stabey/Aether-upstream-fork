@@ -898,7 +898,10 @@ async fn data_state_reads_minimal_candidate_selection_with_auth_filters() {
         selection[1].mapping_matched_model.as_deref(),
         Some("gpt-4.1-upstream")
     );
-    assert_eq!(selection[1].permission_provider_model_name, "gpt-4.1-upstream");
+    assert_eq!(
+        selection[1].permission_provider_model_name,
+        "gpt-4.1-upstream"
+    );
 }
 
 #[tokio::test]
@@ -910,15 +913,24 @@ async fn data_state_defers_only_pool_representative_model_permissions() {
                 provider.config = Some(serde_json::json!({"pool_advanced": {}}));
             }
             let mut row = sample_minimal_candidate_selection_row(
-                "provider-1", "OpenAI", 10, "representative", "representative", 10,
+                "provider-1",
+                "OpenAI",
+                10,
+                "representative",
+                "representative",
+                10,
             );
             row.key_allowed_models = Some(allowed_models);
             let state =
                 GatewayDataState::with_provider_catalog_and_minimal_candidate_selection_for_tests(
                     Arc::new(InMemoryProviderCatalogReadRepository::seed(
-                        vec![provider], Vec::new(), Vec::new(),
+                        vec![provider],
+                        Vec::new(),
+                        Vec::new(),
                     )),
-                    Arc::new(InMemoryMinimalCandidateSelectionReadRepository::seed(vec![row])),
+                    Arc::new(InMemoryMinimalCandidateSelectionReadRepository::seed(vec![
+                        row,
+                    ])),
                 );
             let candidates =
                 super::candidate_selection::enumerate_minimal_candidate_selection_with_required_capabilities(

@@ -59,14 +59,12 @@ fn normalize_provider_model_mapping_scopes(
         } else {
             object.remove("reasoning_efforts");
         }
-        normalize_provider_model_mapping_string_array_field(
-            object,
-            "thinking_efforts",
-            |value| match value.trim().to_ascii_lowercase().as_str() {
+        normalize_provider_model_mapping_string_array_field(object, "thinking_efforts", |value| {
+            match value.trim().to_ascii_lowercase().as_str() {
                 "default" | "unset" => "unspecified".to_string(),
                 other => other.to_string(),
-            },
-        );
+            }
+        });
     }
     Some(value)
 }

@@ -432,9 +432,7 @@ pub(crate) async fn resolve_local_same_format_provider_candidate_payload_parts(
                 )
             })
             .flatten();
-        let antigravity_request_body = default_body
-            .as_ref()
-            .unwrap_or(&base_provider_request_body);
+        let antigravity_request_body = default_body.as_ref().unwrap_or(&base_provider_request_body);
         if candidate.enforce_thinking_effort_consistency
             && !crate::ai_serving::planner::argon_routing::body_matches_variant(
                 &prepared.mapped_model,

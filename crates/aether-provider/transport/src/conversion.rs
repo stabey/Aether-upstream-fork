@@ -844,27 +844,18 @@ mod tests {
         transport.key.allowed_models = Some(vec!["provider-gpt-4.1".to_string()]);
 
         assert_eq!(
-            candidate_common_transport_skip_reason(
-                &transport,
-                candidate_facts("openai:chat"),
-            ),
+            candidate_common_transport_skip_reason(&transport, candidate_facts("openai:chat"),),
             None
         );
 
         assert_eq!(
-            candidate_common_transport_skip_reason(
-                &transport,
-                candidate_facts("claude:messages"),
-            ),
+            candidate_common_transport_skip_reason(&transport, candidate_facts("claude:messages"),),
             Some("endpoint_api_format_changed")
         );
 
         transport.key.allowed_models = Some(vec!["other-model".to_string()]);
         assert_eq!(
-            candidate_common_transport_skip_reason(
-                &transport,
-                candidate_facts("openai:chat"),
-            ),
+            candidate_common_transport_skip_reason(&transport, candidate_facts("openai:chat"),),
             Some("key_model_disabled")
         );
     }
@@ -880,12 +871,21 @@ mod tests {
             (None, None),
             (Some(vec!["provider-gpt-5".to_string()]), None),
             (
-                Some(vec!["provider-gpt-5".to_string(), "provider-gpt-5-high".to_string()]),
+                Some(vec![
+                    "provider-gpt-5".to_string(),
+                    "provider-gpt-5-high".to_string(),
+                ]),
                 None,
             ),
-            (Some(vec!["provider-gpt-5-high".to_string()]), Some("key_model_disabled")),
+            (
+                Some(vec!["provider-gpt-5-high".to_string()]),
+                Some("key_model_disabled"),
+            ),
             (Some(vec!["gpt-5".to_string()]), Some("key_model_disabled")),
-            (Some(vec!["gpt-5-high".to_string()]), Some("key_model_disabled")),
+            (
+                Some(vec!["gpt-5-high".to_string()]),
+                Some("key_model_disabled"),
+            ),
             (Some(Vec::new()), Some("key_model_disabled")),
             (Some(vec![" ".to_string()]), Some("key_model_disabled")),
             (Some(vec![" provider-gpt-5 ".to_string()]), None),
@@ -906,10 +906,7 @@ mod tests {
         transport.key.api_formats = Some(vec!["openai:image".to_string()]);
 
         assert_eq!(
-            candidate_common_transport_skip_reason(
-                &transport,
-                candidate_facts("openai:responses"),
-            ),
+            candidate_common_transport_skip_reason(&transport, candidate_facts("openai:responses"),),
             None
         );
     }
@@ -920,17 +917,11 @@ mod tests {
         transport.key.api_formats = Some(vec!["openai:responses".to_string()]);
 
         assert_eq!(
-            candidate_common_transport_skip_reason(
-                &transport,
-                candidate_facts("openai:search"),
-            ),
+            candidate_common_transport_skip_reason(&transport, candidate_facts("openai:search"),),
             None
         );
         assert_eq!(
-            candidate_common_transport_skip_reason(
-                &transport,
-                candidate_facts("openai:responses"),
-            ),
+            candidate_common_transport_skip_reason(&transport, candidate_facts("openai:responses"),),
             Some("endpoint_api_format_changed")
         );
     }

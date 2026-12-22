@@ -422,11 +422,16 @@ impl<'a> LocalCandidatePreselectionPageCursor<'a> {
         allow_priority_page_cache: bool,
         trace_id: Option<&str>,
     ) -> Self {
-        let candidate_api_formats = if key_mode == LocalCandidatePreselectionKeyMode::ExactClientFormat {
-            vec![client_api_format.to_string()]
-        } else {
-            request_candidate_api_formats_for_operation(client_api_format, require_streaming, request_operation)
-        };
+        let candidate_api_formats =
+            if key_mode == LocalCandidatePreselectionKeyMode::ExactClientFormat {
+                vec![client_api_format.to_string()]
+            } else {
+                request_candidate_api_formats_for_operation(
+                    client_api_format,
+                    require_streaming,
+                    request_operation,
+                )
+            };
         let model_directive_routing_models = resolve_model_directive_routing_models(
             model_directive_policy,
             &candidate_api_formats,
@@ -1268,8 +1273,8 @@ impl<'a> LocalCandidatePreselectionPageCursor<'a> {
         GatewayError,
     > {
         use super::argon_routing::{
-            configured_argon, resolve_row_thinking_effort_model,
-            row_has_thinking_effort_mappings, select_variant,
+            configured_argon, resolve_row_thinking_effort_model, row_has_thinking_effort_mappings,
+            select_variant,
         };
         let operation = self.request_operation.as_deref();
         let effective_effort = self.thinking_effort.clone().or_else(|| {
@@ -1477,12 +1482,13 @@ impl<'a> LocalCandidatePreselectionPageCursor<'a> {
         .map_err(|err| GatewayError::Internal(err.to_string()))?;
         let mut candidates = Vec::new();
         for mut candidate in enumerated_candidates {
-            candidate.enforce_thinking_effort_consistency = effort_consistency_candidates.contains(&(
-                candidate.endpoint_id.clone(),
-                candidate.key_id.clone(),
-                candidate.model_id.clone(),
-                candidate.selected_provider_model_name.clone(),
-            )) && candidate.provider_type.eq_ignore_ascii_case("antigravity");
+            candidate.enforce_thinking_effort_consistency =
+                effort_consistency_candidates.contains(&(
+                    candidate.endpoint_id.clone(),
+                    candidate.key_id.clone(),
+                    candidate.model_id.clone(),
+                    candidate.selected_provider_model_name.clone(),
+                )) && candidate.provider_type.eq_ignore_ascii_case("antigravity");
             if !self.candidate_allowed_for_page(&candidate, candidate_api_format) {
                 continue;
             }
@@ -3686,7 +3692,11 @@ mod tests {
         for (id, allowed) in [
             (
                 "base-allowed",
-                Some(vec!["gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen"]),
+                Some(vec![
+                    "gemini-4-argon",
+                    "gemini-4-carbon",
+                    "gemini-4-hydrogen",
+                ]),
             ),
             ("mapped-only", Some(vec!["gemini-4-hydrogen-xhigh"])),
             ("alias-only", Some(vec!["hydrogen-public"])),
@@ -3780,12 +3790,21 @@ mod tests {
             let mut selected = BTreeSet::new();
             while let Some(attempt) = source.next_attempt().await.unwrap() {
                 let candidate = attempt.eligible.candidate;
-                assert_eq!(candidate.permission_provider_model_name, "gemini-4-hydrogen");
-                assert_eq!(candidate.selected_provider_model_name, format!("gemini-4-hydrogen-{level}"));
+                assert_eq!(
+                    candidate.permission_provider_model_name,
+                    "gemini-4-hydrogen"
+                );
+                assert_eq!(
+                    candidate.selected_provider_model_name,
+                    format!("gemini-4-hydrogen-{level}")
+                );
                 assert!(candidate.enforce_thinking_effort_consistency);
                 selected.insert(candidate.provider_id);
             }
-            assert_eq!(selected, BTreeSet::from(["base-allowed".into(), "unrestricted".into()]));
+            assert_eq!(
+                selected,
+                BTreeSet::from(["base-allowed".into(), "unrestricted".into()])
+            );
         }
     }
 }

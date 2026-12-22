@@ -1105,6 +1105,9 @@ mod tests {
             "provider_api_format": "openai:responses",
             "provider_stream_event_api_format": "openai:responses",
             "needs_conversion": true,
+            // Lenient conversion (the default since conversion policy became
+            // configurable) drops unmapped items; strict mode must refuse them.
+            "routing_execution_policy": {"strict_format_conversion": true},
         }));
 
         assert!(maybe_build_local_core_error_response(

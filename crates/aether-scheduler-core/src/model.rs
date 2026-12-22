@@ -650,7 +650,10 @@ mod tests {
             for allowed in [
                 None,
                 Some(vec!["provider-base".to_string()]),
-                Some(vec!["provider-base".to_string(), "mapped-upstream".to_string()]),
+                Some(vec![
+                    "provider-base".to_string(),
+                    "mapped-upstream".to_string(),
+                ]),
             ] {
                 row.key_allowed_models = allowed;
                 let resolved = resolve_provider_model_name(&row, requested, "openai:chat")
@@ -690,15 +693,14 @@ mod tests {
             (None, "provider-base"),
             (Some("compact"), "compact-upstream"),
         ] {
-            let resolved =
-                resolve_provider_model_name_with_model_directives_and_request_operation(
-                    &row,
-                    "global-alias",
-                    "openai:responses",
-                    false,
-                    operation,
-                )
-                .expect("base permission should retain operation-scoped routing");
+            let resolved = resolve_provider_model_name_with_model_directives_and_request_operation(
+                &row,
+                "global-alias",
+                "openai:responses",
+                false,
+                operation,
+            )
+            .expect("base permission should retain operation-scoped routing");
             assert_eq!(resolved.0, expected);
         }
     }

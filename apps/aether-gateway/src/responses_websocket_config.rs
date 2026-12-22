@@ -11,8 +11,9 @@ use std::time::Duration;
 /// Default absolute connection lifetime, matching the provider's own
 /// documented 60 minute WebSocket limit.
 pub const DEFAULT_RESPONSES_WEBSOCKET_MAX_CONNECTION_SECS: u64 = 60 * 60;
-/// Default inter-turn idle limit.
-pub const DEFAULT_RESPONSES_WEBSOCKET_IDLE_TIMEOUT_SECS: u64 = 10 * 60;
+/// The inter-turn idle limit is off by default: clients that do not reconnect
+/// on their own would otherwise fail their next turn after a long pause.
+pub const DEFAULT_RESPONSES_WEBSOCKET_IDLE_TIMEOUT_SECS: u64 = 0;
 /// Default soft limit for one physical upstream connection. It leaves a margin
 /// before the provider's 60 minute limit so a turn drains on our side instead
 /// of being cut by the provider mid-output.
@@ -155,7 +156,7 @@ mod tests {
     fn defaults_keep_the_provider_aligned_lifetime() {
         let config = ResponsesWebSocketLifecycleConfig::default();
         assert_eq!(config.max_connection_duration(), Duration::from_secs(3600));
-        assert_eq!(config.idle_timeout(), Some(Duration::from_secs(600)));
+        assert_eq!(config.idle_timeout(), None);
         assert_eq!(config.upstream_max_age(), Some(Duration::from_secs(3300)));
         assert_eq!(
             config.upstream_ping_interval(),

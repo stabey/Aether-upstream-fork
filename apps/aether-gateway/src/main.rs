@@ -1308,7 +1308,7 @@ struct GatewayResponsesWebSocketArgs {
     max_connection_secs: u64,
 
     /// Longest pause between turns before the gateway closes the socket with
-    /// 1001. Keepalive Pings do not reset it.
+    /// 1001. Keepalive Pings do not reset it. Off (0) by default.
     #[arg(
         long = "responses-ws-idle-timeout-secs",
         env = "AETHER_GATEWAY_RESPONSES_WS_IDLE_TIMEOUT_SECS",
@@ -3805,7 +3805,7 @@ mod tests {
             },
             responses_websocket: GatewayResponsesWebSocketArgs {
                 max_connection_secs: 3_600,
-                idle_timeout_secs: 600,
+                idle_timeout_secs: 0,
                 upstream_max_age_secs: 3_300,
                 upstream_ping_interval_secs: 30,
                 upstream_pong_timeout_secs: 30,

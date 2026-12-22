@@ -339,12 +339,7 @@ async fn expand_pool_group_candidate(
     Vec<EligibleLocalExecutionCandidate>,
     Vec<SkippedLocalExecutionCandidate>,
 ) {
-    let mut cursor = PoolKeyCursor::new(
-        state,
-        group,
-        sticky_session_token,
-        request_auth_channel,
-    );
+    let mut cursor = PoolKeyCursor::new(state, group, sticky_session_token, request_auth_channel);
     let mut scheduled = Vec::new();
     let mut skipped = Vec::new();
 
@@ -3319,12 +3314,8 @@ mod tests {
                 }
             })),
         );
-        let load_balance_cursor = PoolKeyCursor::new(
-            PlannerAppState::new(&app),
-            load_balance_group,
-            None,
-            None,
-        );
+        let load_balance_cursor =
+            PoolKeyCursor::new(PlannerAppState::new(&app), load_balance_group, None, None);
         assert!(matches!(
             load_balance_cursor.pool_key_order,
             StoredPoolKeyCandidateOrder::LoadBalance { ref seed } if !seed.is_empty()
@@ -3337,8 +3328,7 @@ mod tests {
             10,
             Some(json!({ "pool_advanced": { "lru_enabled": true } })),
         );
-        let lru_cursor =
-            PoolKeyCursor::new(PlannerAppState::new(&app), lru_group, None, None);
+        let lru_cursor = PoolKeyCursor::new(PlannerAppState::new(&app), lru_group, None, None);
         assert_eq!(lru_cursor.pool_key_order, StoredPoolKeyCandidateOrder::Lru);
     }
 
@@ -3536,8 +3526,7 @@ mod tests {
             10,
             provider_config.clone(),
         );
-        let mut cursor =
-            PoolKeyCursor::new(PlannerAppState::new(&app), group.clone(), None, None);
+        let mut cursor = PoolKeyCursor::new(PlannerAppState::new(&app), group.clone(), None, None);
         cursor.queued_candidates = VecDeque::from([
             sample_eligible_candidate(
                 "provider-pool",
@@ -3863,8 +3852,7 @@ mod tests {
             10,
             provider_config,
         );
-        let mut second_cursor =
-            PoolKeyCursor::new(PlannerAppState::new(&app), group, None, None);
+        let mut second_cursor = PoolKeyCursor::new(PlannerAppState::new(&app), group, None, None);
         second_cursor.queued_candidates = VecDeque::from([
             sample_eligible_candidate(
                 "provider-pool",
@@ -4028,7 +4016,10 @@ mod tests {
                 for ((key, row), policy) in keys.iter_mut().zip(&mut rows).zip(policies) {
                     key.allowed_models = policy;
                     row.key_allowed_models = key.allowed_models.as_ref().map(|value| {
-                        value.as_array().unwrap().iter()
+                        value
+                            .as_array()
+                            .unwrap()
+                            .iter()
                             .map(|model| model.as_str().unwrap().to_string())
                             .collect()
                     });
@@ -4048,15 +4039,23 @@ mod tests {
                     .expect("state should build")
                     .with_data_state_for_tests(data_state);
                 let mut group = sample_eligible_candidate(
-                    "provider-pool", "endpoint-1", "pool-group", 10, provider_config,
+                    "provider-pool",
+                    "endpoint-1",
+                    "pool-group",
+                    10,
+                    provider_config,
                 );
                 group.candidate.global_model_name = "client-alias".to_string();
                 group.candidate.selected_provider_model_name = "gpt-5-high".to_string();
                 group.candidate.mapping_matched_model = Some("mapping-alias".to_string());
                 group.candidate.enforce_thinking_effort_consistency = true;
-                Arc::make_mut(&mut group.transport).key.allowed_models = Some(vec![
-                    if representative_allowed { "gpt-5" } else { "gpt-5-high" }.to_string(),
-                ]);
+                Arc::make_mut(&mut group.transport).key.allowed_models =
+                    Some(vec![if representative_allowed {
+                        "gpt-5"
+                    } else {
+                        "gpt-5-high"
+                    }
+                    .to_string()]);
                 let sticky_token = sticky_key_id.map(|_| "permission-session");
                 if let Some(key_id) = sticky_key_id {
                     let config = pool_config_for_candidate(&group).expect("pool config");
@@ -4071,15 +4070,17 @@ mod tests {
                     )
                     .await;
                 }
-                let mut cursor = PoolKeyCursor::new(
-                    PlannerAppState::new(&app), group, sticky_token, None,
-                );
+                let mut cursor =
+                    PoolKeyCursor::new(PlannerAppState::new(&app), group, sticky_token, None);
                 cursor.window_size = 1;
                 cursor.page_size = 1;
                 let mut returned = BTreeSet::new();
                 while let Some(candidate) = cursor.next_key().await {
                     assert_eq!(candidate.candidate.permission_provider_model_name, "gpt-5");
-                    assert_eq!(candidate.candidate.selected_provider_model_name, "gpt-5-high");
+                    assert_eq!(
+                        candidate.candidate.selected_provider_model_name,
+                        "gpt-5-high"
+                    );
                     returned.insert(candidate.candidate.key_id);
                 }
                 assert_eq!(
@@ -4091,7 +4092,10 @@ mod tests {
                     ]),
                     "representative_allowed={representative_allowed}, sticky={sticky_key_id:?}",
                 );
-                assert_eq!(cursor.skip_reason_counts.get("key_model_disabled"), Some(&3));
+                assert_eq!(
+                    cursor.skip_reason_counts.get("key_model_disabled"),
+                    Some(&3)
+                );
                 if sticky_key_id == Some("key-00002") {
                     assert!(cursor.seen_key_ids.contains("key-00002"));
                 }
@@ -4168,12 +4172,8 @@ mod tests {
                         )
                         .await;
                     }
-                    let mut cursor = PoolKeyCursor::new(
-                        PlannerAppState::new(&app),
-                        group,
-                        sticky_token,
-                        None,
-                    );
+                    let mut cursor =
+                        PoolKeyCursor::new(PlannerAppState::new(&app), group, sticky_token, None);
                     cursor.window_size = 1;
                     cursor.page_size = 1;
                     let mut returned = Vec::new();
