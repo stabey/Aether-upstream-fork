@@ -397,6 +397,7 @@ pub struct AppState {
     pub(crate) http_connection_budget: Option<Arc<HttpConnectionBudget>>,
     pub(crate) request_gate: Option<Arc<ConcurrencyGate>>,
     pub(crate) websocket_connection_gate: Option<Arc<ConcurrencyGate>>,
+    pub(crate) responses_websocket_lifecycle: crate::ResponsesWebSocketLifecycleConfig,
     pub(crate) auth_snapshot_load_gate: Option<Arc<ConcurrencyGate>>,
     pub(crate) candidate_planning_gate: Option<Arc<ConcurrencyGate>>,
     pub(crate) upstream_execution_gate: Option<Arc<ConcurrencyGate>>,

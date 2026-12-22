@@ -5,6 +5,7 @@
 //! lifecycle and upstream binding are replaced independently.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::time::Instant;
 use tokio::task::JoinHandle;
 
 use super::adapter::{ResponsesWebSocketDrainDirective, ResponsesWebSocketProtocolAdapter};
@@ -137,6 +138,40 @@ pub(super) struct BoundResponsesConnection {
     pub(super) pending_adapter_observation: Option<JoinHandle<()>>,
     pub(super) exhausted_exclusions: ExhaustedResponsesWebSocketExclusions,
     pub(super) pending_turn_finalization: Option<JoinHandle<()>>,
+    /// Age and liveness of the current physical upstream. Replaced together
+    /// with the upstream socket on every rebind.
+    pub(super) upstream_liveness: UpstreamLiveness,
+    /// The connection reached its lifetime while a turn was in flight: let
+    /// that turn finish, refuse new turns, then close with 1001.
+    pub(super) draining: bool,
+}
+
+/// When the physical upstream was opened, when it last sent anything, and
+/// the keepalive Ping still waiting for an answer.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct UpstreamLiveness {
+    pub(super) bound_at: Instant,
+    pub(super) last_inbound_at: Instant,
+    pub(super) ping_sent_at: Option<Instant>,
+    pub(super) pings_received: u64,
+}
+
+impl UpstreamLiveness {
+    pub(super) fn new(now: Instant) -> Self {
+        Self {
+            bound_at: now,
+            last_inbound_at: now,
+            ping_sent_at: None,
+            pings_received: 0,
+        }
+    }
+
+    /// Any frame from the upstream proves it alive and answers an
+    /// outstanding keepalive Ping.
+    pub(super) fn observe_inbound(&mut self, now: Instant) {
+        self.last_inbound_at = now;
+        self.ping_sent_at = None;
+    }
 }
 
 /// Connection-local fallback in addition to the distributed account breaker.

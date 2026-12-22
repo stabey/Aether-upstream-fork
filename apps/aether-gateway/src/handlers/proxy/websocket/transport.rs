@@ -420,6 +420,35 @@ pub(crate) async fn flush_upstream_messages(
     bounded_send(RELAY_WRITE_TIMEOUT, upstream.flush().map_err(|_| ())).await
 }
 
+/// Sends an empty keepalive Ping upstream. A healthy idle peer answers at
+/// once, so the write gets the short teardown budget rather than the relay
+/// budget: a stalled keepalive marks the peer unhealthy instead of pinning
+/// the session loop.
+pub(crate) async fn send_upstream_keepalive_ping(
+    upstream: &mut wreq::ws::WebSocket,
+) -> Result<(), WebSocketWriteError> {
+    bounded_send(
+        TEARDOWN_WRITE_TIMEOUT,
+        upstream
+            .send(WreqWsMessage::Ping(Default::default()))
+            .map_err(|_| ()),
+    )
+    .await
+}
+
+/// Sends an empty keepalive Ping to the client under the teardown budget.
+pub(crate) async fn send_client_keepalive_ping(
+    client_socket: &mut WebSocket,
+) -> Result<(), WebSocketWriteError> {
+    bounded_send(
+        TEARDOWN_WRITE_TIMEOUT,
+        client_socket
+            .send(AxumWsMessage::Ping(Default::default()))
+            .map_err(|_| ()),
+    )
+    .await
+}
+
 /// Best-effort teardown write.  The caller is already ending the session, so
 /// the outcome only matters for keeping the wait bounded.
 async fn send_teardown_message<F>(write: F)

@@ -1,6 +1,6 @@
 //! Connection-level Responses WebSocket FSM.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::ws::{Message as AxumWsMessage, WebSocket};
 use futures_util::{SinkExt, StreamExt};
@@ -27,7 +27,7 @@ use super::relay_policy::{
     classify_quota_relay, fatal_relay_policy, FatalRelaySignal, QuotaRelayAction, QuotaRelayFacts,
 };
 use super::settlement::settle_signal_for_client_delivery_failure;
-use super::state::BoundResponsesConnection;
+use super::state::{BoundResponsesConnection, UpstreamLiveness};
 use super::turn::{
     ResponsesProviderAttempt, ResponsesWebSocketTurnObservation, ResponsesWebSocketTurnOutcome,
 };
@@ -35,13 +35,15 @@ use super::turn_state::LogicalTurn;
 use super::upstream::{close_bound_upstream, receive_optional_upstream};
 use crate::handlers::proxy::websocket::ingress::WebSocketRequestContext;
 use crate::handlers::proxy::websocket::session::{
-    wait_for_optional_deadline, CLOSE_INTERNAL_ERROR, CLOSE_TRY_AGAIN, WEBSOCKET_LOG_TRANSPORT,
+    wait_for_optional_deadline, CLOSE_GOING_AWAY, CLOSE_INTERNAL_ERROR, CLOSE_TRY_AGAIN,
+    WEBSOCKET_LOG_TRANSPORT,
 };
 use crate::handlers::proxy::websocket::transport::{
-    close_client_socket, send_client_message, send_gateway_error_with_status,
-    send_responses_websocket_error, upstream_message_to_client,
+    close_client_socket, send_client_keepalive_ping, send_client_message,
+    send_gateway_error_with_status, send_responses_websocket_error, send_upstream_keepalive_ping,
+    upstream_message_to_client,
 };
-use crate::AppState;
+use crate::{AppState, ResponsesWebSocketLifecycleConfig};
 
 const LOG_TARGET: &str = "aether_gateway::handlers::proxy::responses_ws";
 const CONTINUATION_REGISTRATION_TIMEOUT: Duration = Duration::from_millis(500);
@@ -68,16 +70,125 @@ pub(super) async fn relay_bound_connection(
     bound: &mut BoundResponsesConnection,
     state: &AppState,
     context: &WebSocketRequestContext,
+    lifetime: ResponsesConnectionLifetime,
 ) {
     let mut client_connected = true;
     let mut interrupt_ack = InterruptAck::default();
+    let mut keepalive = ConnectionKeepalive::new(Instant::now());
     loop {
         if !client_connected && !bound.turn_state.response_in_flight() {
             close_bound_upstream(bound).await;
             break;
         }
+        let now = Instant::now();
+        let turn_busy = !bound.turn_state.accepts_new_response_create();
+        keepalive.observe_turn_state(turn_busy, now);
+        if bound.draining && !turn_busy && client_connected {
+            // The connection reached its lifetime and no turn is running:
+            // close as going away. A turn that was in flight has already been
+            // delivered in full; the next one reconnects.
+            close_going_away(
+                client_socket,
+                bound,
+                context,
+                keepalive
+                    .drain_reason
+                    .unwrap_or(GoingAwayReason::ConnectionLifetime),
+            )
+            .await;
+            break;
+        }
+        let (drain_at, drain_reason) = lifetime.drain_at(bound);
+        let idle_deadline = (!turn_busy && client_connected)
+            .then(|| keepalive.idle_deadline(lifetime.config.idle_timeout()))
+            .flatten();
+        let upstream_keepalive_at = (!turn_busy && bound.upstream.is_some())
+            .then(|| {
+                keepalive.upstream_keepalive_at(
+                    &bound.upstream_liveness,
+                    lifetime.config.upstream_ping_interval(),
+                    lifetime.config.upstream_pong_timeout(),
+                )
+            })
+            .flatten();
+        // Client keepalives run only between turns. During a turn the client
+        // is receiving events, and the relay's own write timeout already
+        // catches a peer that stopped reading; a short keepalive write there
+        // would misjudge a slow but healthy client.
+        let client_keepalive_at = (client_connected && !turn_busy)
+            .then(|| {
+                keepalive.client_keepalive_at(
+                    lifetime.config.client_ping_interval(),
+                    lifetime.config.client_pong_timeout(),
+                )
+            })
+            .flatten();
         let active_turn_deadline = bound.turn_state.attempt().map(|turn| turn.deadline());
         tokio::select! {
+            _ = wait_for_optional_deadline(Some(drain_at)), if !bound.draining => {
+                bound.draining = true;
+                keepalive.drain_reason = Some(drain_reason);
+                warn!(
+                    event_name = "responses_websocket_connection_draining",
+                    log_type = "ops",
+                    transport = WEBSOCKET_LOG_TRANSPORT,
+                    websocket = true,
+                    trace_id = %context.trace_id,
+                    reason = drain_reason.close_reason(),
+                    turn_in_flight = turn_busy,
+                    upstream_age_secs = bound.upstream.as_ref().map(|_| {
+                        now.saturating_duration_since(bound.upstream_liveness.bound_at).as_secs()
+                    }),
+                    "Responses WebSocket reached its lifetime; closing after the turn in flight"
+                );
+                continue;
+            }
+            _ = wait_for_optional_deadline(idle_deadline) => {
+                close_going_away(client_socket, bound, context, GoingAwayReason::IdleTimeout).await;
+                break;
+            }
+            _ = wait_for_optional_deadline(upstream_keepalive_at) => {
+                if bound.upstream_liveness.ping_sent_at.is_some() {
+                    close_going_away(client_socket, bound, context, GoingAwayReason::UpstreamUnhealthy).await;
+                    break;
+                }
+                let sent = match bound.upstream.as_mut() {
+                    Some(upstream) => send_upstream_keepalive_ping(upstream).await.is_ok(),
+                    None => continue,
+                };
+                if !sent {
+                    close_going_away(client_socket, bound, context, GoingAwayReason::UpstreamUnhealthy).await;
+                    break;
+                }
+                bound.upstream_liveness.ping_sent_at = Some(Instant::now());
+            }
+            _ = wait_for_optional_deadline(client_keepalive_at) => {
+                let pong_timeout = lifetime.config.client_pong_timeout();
+                if keepalive.client_ping_sent_at.is_some() {
+                    if pong_timeout.is_some() {
+                        close_going_away(client_socket, bound, context, GoingAwayReason::ClientUnresponsive).await;
+                        break;
+                    }
+                    if !keepalive.client_ping_miss_logged {
+                        keepalive.client_ping_miss_logged = true;
+                        debug!(
+                            event_name = "responses_websocket_client_keepalive_unanswered",
+                            log_type = "event",
+                            transport = WEBSOCKET_LOG_TRANSPORT,
+                            websocket = true,
+                            trace_id = %context.trace_id,
+                            "client has not answered a between-turn keepalive; it may read only during turns"
+                        );
+                    }
+                }
+                // A client that is not reading still accepts this frame into
+                // its TCP window, so only a socket that is really gone fails.
+                if send_client_keepalive_ping(client_socket).await.is_err() {
+                    close_going_away(client_socket, bound, context, GoingAwayReason::ClientUnresponsive).await;
+                    break;
+                }
+                keepalive.client_ping_sent_at = Some(Instant::now());
+            }
             _ = wait_for_optional_deadline(active_turn_deadline.map(|deadline| deadline.deadline)) => {
                 let Some(turn_deadline) = active_turn_deadline else {
                     continue;
@@ -142,6 +253,7 @@ pub(super) async fn relay_bound_connection(
                     close_bound_upstream(bound).await;
                     break;
                 };
+                keepalive.observe_client_inbound(Instant::now());
                 if matches!(client_message, AxumWsMessage::Close(_))
                     && retain_disconnected_turn(bound)
                 {
@@ -211,6 +323,7 @@ pub(super) async fn relay_bound_connection(
             }
             upstream_message = receive_optional_upstream(&mut bound.upstream) => {
                 let Some(upstream_message) = upstream_message else {
+                    log_upstream_closed(bound, context, None);
                     finalize_active_turn(
                         bound,
                         state,
@@ -244,6 +357,18 @@ pub(super) async fn relay_bound_connection(
                     close_client_socket(client_socket, CLOSE_INTERNAL_ERROR, "upstream_receive_failed").await;
                     break;
                 };
+                bound.upstream_liveness.observe_inbound(Instant::now());
+                match &upstream_message {
+                    WreqWsMessage::Ping(_) => {
+                        // tungstenite already queued the Pong; the provider's
+                        // keepalive is not the client's business.
+                        bound.upstream_liveness.pings_received =
+                            bound.upstream_liveness.pings_received.saturating_add(1);
+                        continue;
+                    }
+                    WreqWsMessage::Pong(_) => continue,
+                    _ => {}
+                }
                 let parsed_upstream_frame = match &upstream_message {
                     WreqWsMessage::Text(text) => {
                         ParsedResponsesWebSocketFrame::parse(text.as_str()).ok()
@@ -769,6 +894,7 @@ pub(super) async fn relay_bound_connection(
                     continue;
                 }
                 if is_close {
+                    log_upstream_closed(bound, context, Some(&upstream_message));
                     bound.upstream = None;
                     break;
                 }
@@ -1010,6 +1136,215 @@ pub(super) async fn wait_for_connection_permit_loss(
     }
 }
 
+/// How long this client socket may live, and the operator limits that apply
+/// to it. Built once per connection at Upgrade.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ResponsesConnectionLifetime {
+    pub(super) connection_deadline: Instant,
+    pub(super) config: ResponsesWebSocketLifecycleConfig,
+}
+
+impl ResponsesConnectionLifetime {
+    /// When the connection must stop taking turns: its own lifetime, or the
+    /// current upstream's soft age limit, whichever comes first. The upstream
+    /// is always younger than the client socket, but it can be replaced
+    /// mid-connection, and the provider counts its 60 minutes from its own
+    /// handshake.
+    fn drain_at(&self, bound: &BoundResponsesConnection) -> (Instant, GoingAwayReason) {
+        earliest_drain(
+            self.connection_deadline,
+            bound
+                .upstream
+                .as_ref()
+                .map(|_| bound.upstream_liveness.bound_at),
+            self.config.upstream_max_age(),
+        )
+    }
+}
+
+fn earliest_drain(
+    connection_deadline: Instant,
+    upstream_bound_at: Option<Instant>,
+    upstream_max_age: Option<Duration>,
+) -> (Instant, GoingAwayReason) {
+    match upstream_bound_at.zip(upstream_max_age) {
+        Some((bound_at, max_age)) if bound_at + max_age < connection_deadline => {
+            (bound_at + max_age, GoingAwayReason::UpstreamMaxAge)
+        }
+        _ => (connection_deadline, GoingAwayReason::ConnectionLifetime),
+    }
+}
+
+/// Why the gateway closes an otherwise healthy session with 1001.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GoingAwayReason {
+    ConnectionLifetime,
+    UpstreamMaxAge,
+    IdleTimeout,
+    UpstreamUnhealthy,
+    ClientUnresponsive,
+}
+
+impl GoingAwayReason {
+    pub(super) const fn close_reason(self) -> &'static str {
+        match self {
+            Self::ConnectionLifetime => "connection_lifetime_reached",
+            Self::UpstreamMaxAge => "upstream_lifetime_reached",
+            Self::IdleTimeout => "idle_timeout",
+            Self::UpstreamUnhealthy => "upstream_unhealthy",
+            Self::ClientUnresponsive => "client_unresponsive",
+        }
+    }
+}
+
+/// Connection-scoped timers that are not part of a turn: how long the socket
+/// has been idle between turns and whether the client answered our last
+/// keepalive. Keepalive frames never reset the idle timer.
+#[derive(Debug)]
+struct ConnectionKeepalive {
+    idle_since: Option<Instant>,
+    client_last_inbound_at: Instant,
+    client_ping_sent_at: Option<Instant>,
+    client_ping_miss_logged: bool,
+    drain_reason: Option<GoingAwayReason>,
+}
+
+impl ConnectionKeepalive {
+    fn new(now: Instant) -> Self {
+        Self {
+            idle_since: None,
+            client_last_inbound_at: now,
+            client_ping_sent_at: None,
+            client_ping_miss_logged: false,
+            drain_reason: None,
+        }
+    }
+
+    fn observe_turn_state(&mut self, turn_busy: bool, now: Instant) {
+        if turn_busy {
+            self.idle_since = None;
+        } else if self.idle_since.is_none() {
+            self.idle_since = Some(now);
+        }
+    }
+
+    fn observe_client_inbound(&mut self, now: Instant) {
+        self.client_last_inbound_at = now;
+        self.client_ping_sent_at = None;
+        self.client_ping_miss_logged = false;
+    }
+
+    fn idle_deadline(&self, idle_timeout: Option<Duration>) -> Option<Instant> {
+        Some(self.idle_since? + idle_timeout?)
+    }
+
+    /// When to Ping the upstream next, or, with a Ping outstanding, when it
+    /// is overdue. The interval counts from the later of the upstream's last
+    /// frame and the start of the idle period.
+    fn upstream_keepalive_at(
+        &self,
+        liveness: &UpstreamLiveness,
+        interval: Option<Duration>,
+        pong_timeout: Duration,
+    ) -> Option<Instant> {
+        let interval = interval?;
+        Some(match liveness.ping_sent_at {
+            Some(sent_at) => sent_at + pong_timeout,
+            None => {
+                let quiet_since = self.idle_since.map_or(liveness.last_inbound_at, |idle| {
+                    idle.max(liveness.last_inbound_at)
+                });
+                quiet_since + interval
+            }
+        })
+    }
+
+    /// When to Ping the client next. With a pong timeout and a Ping
+    /// outstanding, this is when the client is overdue instead; without one,
+    /// the next Ping simply follows the interval.
+    fn client_keepalive_at(
+        &self,
+        interval: Option<Duration>,
+        pong_timeout: Option<Duration>,
+    ) -> Option<Instant> {
+        let interval = interval?;
+        let quiet_since = self.idle_since.map_or(self.client_last_inbound_at, |idle| {
+            idle.max(self.client_last_inbound_at)
+        });
+        Some(match (self.client_ping_sent_at, pong_timeout) {
+            (Some(sent_at), Some(pong_timeout)) => sent_at + pong_timeout,
+            (Some(sent_at), None) => sent_at + interval,
+            (None, _) => quiet_since + interval,
+        })
+    }
+}
+
+/// Ends a session whose peers are both expected to be fine, or whose turn
+/// boundary has been reached: the upstream is closed and the client gets
+/// 1001 without an error event, so a client that checks the socket before
+/// its next turn reconnects without treating it as a failure.
+async fn close_going_away(
+    client_socket: &mut WebSocket,
+    bound: &mut BoundResponsesConnection,
+    context: &WebSocketRequestContext,
+    reason: GoingAwayReason,
+) {
+    let now = Instant::now();
+    warn!(
+        event_name = "responses_websocket_going_away",
+        log_type = "ops",
+        transport = WEBSOCKET_LOG_TRANSPORT,
+        websocket = true,
+        trace_id = %context.trace_id,
+        reason = reason.close_reason(),
+        upstream_age_secs = bound.upstream.as_ref().map(|_| {
+            now.saturating_duration_since(bound.upstream_liveness.bound_at).as_secs()
+        }),
+        upstream_quiet_secs = bound.upstream.as_ref().map(|_| {
+            now.saturating_duration_since(bound.upstream_liveness.last_inbound_at).as_secs()
+        }),
+        upstream_pings_received = bound.upstream_liveness.pings_received,
+        "gateway closed a Responses WebSocket with 1001"
+    );
+    close_bound_upstream(bound).await;
+    close_client_socket(client_socket, CLOSE_GOING_AWAY, reason.close_reason()).await;
+}
+
+/// Records how a provider socket ended, so its idle behaviour can be
+/// measured: whether it closed with a frame, after how long, and how many
+/// keepalive Pings it had sent.
+fn log_upstream_closed(
+    bound: &BoundResponsesConnection,
+    context: &WebSocketRequestContext,
+    close_message: Option<&WreqWsMessage>,
+) {
+    let now = Instant::now();
+    let close_code = match close_message {
+        Some(WreqWsMessage::Close(Some(frame))) => Some(u16::from(frame.code.clone())),
+        _ => None,
+    };
+    let close_reason_bytes = match close_message {
+        Some(WreqWsMessage::Close(Some(frame))) => frame.reason.as_str().len(),
+        _ => 0,
+    };
+    warn!(
+        event_name = "responses_websocket_upstream_closed",
+        log_type = "ops",
+        transport = WEBSOCKET_LOG_TRANSPORT,
+        websocket = true,
+        trace_id = %context.trace_id,
+        close_frame = close_message.is_some(),
+        close_code,
+        close_reason_bytes,
+        turn_in_flight = bound.turn_state.response_in_flight(),
+        upstream_age_secs = now.saturating_duration_since(bound.upstream_liveness.bound_at).as_secs(),
+        upstream_quiet_secs =
+            now.saturating_duration_since(bound.upstream_liveness.last_inbound_at).as_secs(),
+        upstream_pings_received = bound.upstream_liveness.pings_received,
+        "provider closed the Responses WebSocket upstream"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -1088,5 +1423,157 @@ mod tests {
             evicted_default_lane_continuation_response_id(Some(&continuation), &completed),
             None
         );
+    }
+
+    mod lifecycle {
+        use std::time::{Duration, Instant};
+
+        use super::super::{earliest_drain, ConnectionKeepalive, GoingAwayReason};
+        use crate::handlers::proxy::websocket::responses::state::UpstreamLiveness;
+
+        #[test]
+        fn idle_timer_starts_when_a_turn_ends_and_ignores_keepalive_frames() {
+            let start = Instant::now();
+            let mut keepalive = ConnectionKeepalive::new(start);
+            keepalive.observe_turn_state(true, start);
+            assert_eq!(
+                keepalive.idle_deadline(Some(Duration::from_secs(600))),
+                None
+            );
+
+            let ended = start + Duration::from_secs(5);
+            keepalive.observe_turn_state(false, ended);
+            // A later idle observation keeps the original start.
+            keepalive.observe_turn_state(false, ended + Duration::from_secs(30));
+            // Client Pings and Pongs refresh liveness, never the idle timer.
+            keepalive.observe_client_inbound(ended + Duration::from_secs(60));
+            assert_eq!(
+                keepalive.idle_deadline(Some(Duration::from_secs(600))),
+                Some(ended + Duration::from_secs(600))
+            );
+            assert_eq!(keepalive.idle_deadline(None), None);
+
+            keepalive.observe_turn_state(true, ended + Duration::from_secs(90));
+            assert_eq!(
+                keepalive.idle_deadline(Some(Duration::from_secs(600))),
+                None
+            );
+        }
+
+        #[test]
+        fn upstream_keepalive_waits_an_interval_then_a_pong_timeout() {
+            let start = Instant::now();
+            let mut keepalive = ConnectionKeepalive::new(start);
+            let mut liveness = UpstreamLiveness::new(start);
+            let interval = Some(Duration::from_secs(30));
+            let pong_timeout = Duration::from_secs(10);
+
+            let idle = start + Duration::from_secs(20);
+            keepalive.observe_turn_state(false, idle);
+            assert_eq!(
+                keepalive.upstream_keepalive_at(&liveness, interval, pong_timeout),
+                Some(idle + Duration::from_secs(30)),
+                "the interval counts from the later of the last frame and the idle start"
+            );
+
+            let sent = idle + Duration::from_secs(30);
+            liveness.ping_sent_at = Some(sent);
+            assert_eq!(
+                keepalive.upstream_keepalive_at(&liveness, interval, pong_timeout),
+                Some(sent + pong_timeout)
+            );
+
+            let answered = sent + Duration::from_secs(1);
+            liveness.observe_inbound(answered);
+            assert_eq!(liveness.ping_sent_at, None);
+            assert_eq!(
+                keepalive.upstream_keepalive_at(&liveness, interval, pong_timeout),
+                Some(answered + Duration::from_secs(30))
+            );
+            assert_eq!(
+                keepalive.upstream_keepalive_at(&liveness, None, pong_timeout),
+                None
+            );
+        }
+
+        #[test]
+        fn client_keepalive_closes_only_with_a_configured_pong_timeout() {
+            let start = Instant::now();
+            let mut keepalive = ConnectionKeepalive::new(start);
+            keepalive.observe_turn_state(false, start);
+            let interval = Some(Duration::from_secs(30));
+            assert_eq!(
+                keepalive.client_keepalive_at(interval, None),
+                Some(start + Duration::from_secs(30))
+            );
+            let sent = start + Duration::from_secs(30);
+            keepalive.client_ping_sent_at = Some(sent);
+            // With a timeout, the outstanding Ping becomes overdue.
+            assert_eq!(
+                keepalive.client_keepalive_at(interval, Some(Duration::from_secs(60))),
+                Some(sent + Duration::from_secs(60))
+            );
+            // Without one, the next Ping just follows the interval.
+            assert_eq!(
+                keepalive.client_keepalive_at(interval, None),
+                Some(sent + Duration::from_secs(30))
+            );
+            keepalive.client_ping_miss_logged = true;
+            keepalive.observe_client_inbound(sent + Duration::from_secs(2));
+            assert_eq!(keepalive.client_ping_sent_at, None);
+            assert!(!keepalive.client_ping_miss_logged);
+            assert_eq!(keepalive.client_keepalive_at(None, None), None);
+        }
+
+        #[test]
+        fn drain_starts_at_the_earlier_of_connection_and_upstream_lifetime() {
+            let upgraded_at = Instant::now();
+            let deadline = upgraded_at + Duration::from_secs(3600);
+            let max_age = Some(Duration::from_secs(3300));
+            assert_eq!(
+                earliest_drain(deadline, None, max_age),
+                (deadline, GoingAwayReason::ConnectionLifetime)
+            );
+            // Bound right after Upgrade: the 55 minute soft limit comes first.
+            let early = upgraded_at + Duration::from_secs(1);
+            assert_eq!(
+                earliest_drain(deadline, Some(early), max_age),
+                (
+                    early + Duration::from_secs(3300),
+                    GoingAwayReason::UpstreamMaxAge
+                )
+            );
+            // Rebound 10 minutes in: the connection lifetime comes first.
+            let rebound = upgraded_at + Duration::from_secs(600);
+            assert_eq!(
+                earliest_drain(deadline, Some(rebound), max_age),
+                (deadline, GoingAwayReason::ConnectionLifetime)
+            );
+            assert_eq!(
+                earliest_drain(deadline, Some(early), None),
+                (deadline, GoingAwayReason::ConnectionLifetime)
+            );
+        }
+
+        #[test]
+        fn going_away_reasons_are_stable_close_reasons() {
+            assert_eq!(
+                GoingAwayReason::ConnectionLifetime.close_reason(),
+                "connection_lifetime_reached"
+            );
+            assert_eq!(
+                GoingAwayReason::UpstreamMaxAge.close_reason(),
+                "upstream_lifetime_reached"
+            );
+            assert_eq!(GoingAwayReason::IdleTimeout.close_reason(), "idle_timeout");
+            assert_eq!(
+                GoingAwayReason::UpstreamUnhealthy.close_reason(),
+                "upstream_unhealthy"
+            );
+            assert_eq!(
+                GoingAwayReason::ClientUnresponsive.close_reason(),
+                "client_unresponsive"
+            );
+        }
     }
 }

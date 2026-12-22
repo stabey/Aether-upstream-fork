@@ -125,7 +125,8 @@ use aether_data::{DatabaseDriver, SqlDatabaseConfig, SqlPoolConfig};
 use aether_gateway::{
     attach_static_frontend, build_router_with_state,
     prewarm_direct_h2c_sender_cache_from_env_for_startup, set_gateway_frontdoor_app_port, AppState,
-    FrontdoorCorsConfig, FrontdoorUserRpmConfig, GatewayDataConfig, UsageRuntimeConfig,
+    FrontdoorCorsConfig, FrontdoorUserRpmConfig, GatewayDataConfig,
+    ResponsesWebSocketLifecycleConfig, ResponsesWebSocketLifecycleSecs, UsageRuntimeConfig,
     VideoTaskTruthSourceMode,
 };
 use aether_gateway_frontdoor::{http_connection_limit, HttpConnectionBudget};
@@ -1292,6 +1293,87 @@ impl GatewayRateLimitArgs {
     }
 }
 
+/// Lifecycle limits of public Responses WebSocket sessions. For the optional
+/// limits and keepalives, 0 turns them off.
+#[derive(ClapArgs, Debug, Clone)]
+struct GatewayResponsesWebSocketArgs {
+    /// Absolute lifetime of one client socket, counted from its Upgrade. When
+    /// it is reached the gateway closes an idle socket with 1001, or lets the
+    /// turn in flight finish first and then closes with 1001.
+    #[arg(
+        long = "responses-ws-max-connection-secs",
+        env = "AETHER_GATEWAY_RESPONSES_WS_MAX_CONNECTION_SECS",
+        default_value_t = aether_gateway::DEFAULT_RESPONSES_WEBSOCKET_MAX_CONNECTION_SECS
+    )]
+    max_connection_secs: u64,
+
+    /// Longest pause between turns before the gateway closes the socket with
+    /// 1001. Keepalive Pings do not reset it.
+    #[arg(
+        long = "responses-ws-idle-timeout-secs",
+        env = "AETHER_GATEWAY_RESPONSES_WS_IDLE_TIMEOUT_SECS",
+        default_value_t = aether_gateway::DEFAULT_RESPONSES_WEBSOCKET_IDLE_TIMEOUT_SECS
+    )]
+    idle_timeout_secs: u64,
+
+    /// Soft lifetime of one upstream socket. When it is reached the client
+    /// socket drains and closes with 1001, ahead of the provider's own limit.
+    #[arg(
+        long = "responses-ws-upstream-max-age-secs",
+        env = "AETHER_GATEWAY_RESPONSES_WS_UPSTREAM_MAX_AGE_SECS",
+        default_value_t = aether_gateway::DEFAULT_RESPONSES_WEBSOCKET_UPSTREAM_MAX_AGE_SECS
+    )]
+    upstream_max_age_secs: u64,
+
+    /// Interval of keepalive Pings sent upstream between turns.
+    #[arg(
+        long = "responses-ws-upstream-ping-interval-secs",
+        env = "AETHER_GATEWAY_RESPONSES_WS_UPSTREAM_PING_INTERVAL_SECS",
+        default_value_t = aether_gateway::DEFAULT_RESPONSES_WEBSOCKET_UPSTREAM_PING_INTERVAL_SECS
+    )]
+    upstream_ping_interval_secs: u64,
+
+    /// Time the upstream has to send any frame after a keepalive Ping.
+    #[arg(
+        long = "responses-ws-upstream-pong-timeout-secs",
+        env = "AETHER_GATEWAY_RESPONSES_WS_UPSTREAM_PONG_TIMEOUT_SECS",
+        default_value_t = aether_gateway::DEFAULT_RESPONSES_WEBSOCKET_UPSTREAM_PONG_TIMEOUT_SECS
+    )]
+    upstream_pong_timeout_secs: u64,
+
+    /// Interval of keepalive Pings sent to the client.
+    #[arg(
+        long = "responses-ws-client-ping-interval-secs",
+        env = "AETHER_GATEWAY_RESPONSES_WS_CLIENT_PING_INTERVAL_SECS",
+        default_value_t = aether_gateway::DEFAULT_RESPONSES_WEBSOCKET_CLIENT_PING_INTERVAL_SECS
+    )]
+    client_ping_interval_secs: u64,
+
+    /// Time the client has to answer a keepalive Ping between turns before
+    /// it is closed with 1001. 0 only logs an unanswered Ping, because some
+    /// clients read their socket only while a turn runs.
+    #[arg(
+        long = "responses-ws-client-pong-timeout-secs",
+        env = "AETHER_GATEWAY_RESPONSES_WS_CLIENT_PONG_TIMEOUT_SECS",
+        default_value_t = aether_gateway::DEFAULT_RESPONSES_WEBSOCKET_CLIENT_PONG_TIMEOUT_SECS
+    )]
+    client_pong_timeout_secs: u64,
+}
+
+impl GatewayResponsesWebSocketArgs {
+    fn config(&self) -> ResponsesWebSocketLifecycleConfig {
+        ResponsesWebSocketLifecycleConfig::from_secs(ResponsesWebSocketLifecycleSecs {
+            max_connection_secs: self.max_connection_secs,
+            idle_timeout_secs: self.idle_timeout_secs,
+            upstream_max_age_secs: self.upstream_max_age_secs,
+            upstream_ping_interval_secs: self.upstream_ping_interval_secs,
+            upstream_pong_timeout_secs: self.upstream_pong_timeout_secs,
+            client_ping_interval_secs: self.client_ping_interval_secs,
+            client_pong_timeout_secs: self.client_pong_timeout_secs,
+        })
+    }
+}
+
 #[derive(ClapArgs, Debug, Clone)]
 struct GatewayLoggingArgs {
     #[arg(long, env = "AETHER_LOG_FORMAT", value_enum, default_value = "pretty")]
@@ -1667,6 +1749,9 @@ struct Args {
 
     #[command(flatten)]
     rate_limit: GatewayRateLimitArgs,
+
+    #[command(flatten)]
+    responses_websocket: GatewayResponsesWebSocketArgs,
 
     #[command(flatten)]
     logging: GatewayLoggingArgs,
@@ -2418,6 +2503,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     state = state
         .with_request_concurrency_limit(request_concurrency_limit)
         .with_websocket_connection_limit(websocket_connection_limit)
+        .with_responses_websocket_lifecycle(args.responses_websocket.config())
         .with_http_connection_budget(Arc::clone(&http_connection_budget));
     if let Some(limit) = args.distributed_request_limit.filter(|limit| *limit > 0) {
         let distributed_gate = state
@@ -3604,8 +3690,8 @@ mod tests {
         write_atomic_private_export, Args, DataCommand, DatabaseCommand, DatabaseDriverArg,
         DatabaseModeArg, DeploymentTopologyArg, GatewayDataArgs, GatewayFrontdoorArgs,
         GatewayLogDestinationArg, GatewayLogFormatArg, GatewayLogRotationArg, GatewayLoggingArgs,
-        GatewayRateLimitArgs, GatewayUsageArgs, NodeRoleArg, RuntimeBackendArg,
-        VideoTaskTruthSourceArg, DEFAULT_GATEWAY_HTTP2_MAX_CONCURRENT_STREAMS,
+        GatewayRateLimitArgs, GatewayResponsesWebSocketArgs, GatewayUsageArgs, NodeRoleArg,
+        RuntimeBackendArg, VideoTaskTruthSourceArg, DEFAULT_GATEWAY_HTTP2_MAX_CONCURRENT_STREAMS,
         DEFAULT_GATEWAY_HTTP_HEADER_MAX_BYTES, DEFAULT_GATEWAY_HTTP_HEADER_READ_TIMEOUT_MS,
         DEFAULT_GATEWAY_HTTP_MAX_HEADERS, DEFAULT_GATEWAY_LISTENER_SHARDS,
         DEFAULT_GATEWAY_LISTEN_BACKLOG, MAX_GATEWAY_HTTP2_MAX_CONCURRENT_STREAMS,
@@ -3716,6 +3802,15 @@ mod tests {
                 bucket_seconds: 60,
                 key_ttl_seconds: 120,
                 fail_open: false,
+            },
+            responses_websocket: GatewayResponsesWebSocketArgs {
+                max_connection_secs: 3_600,
+                idle_timeout_secs: 600,
+                upstream_max_age_secs: 3_300,
+                upstream_ping_interval_secs: 30,
+                upstream_pong_timeout_secs: 30,
+                client_ping_interval_secs: 30,
+                client_pong_timeout_secs: 0,
             },
             logging: GatewayLoggingArgs {
                 log_format: GatewayLogFormatArg::Pretty,

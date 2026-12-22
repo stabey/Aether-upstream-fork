@@ -387,6 +387,7 @@ pub(super) async fn retry_active_turn_after_quota_exhaustion(
         replacement.responses_lite_static_config,
     );
     bound.binding_identity = replacement.binding_identity;
+    bound.upstream_liveness = replacement.upstream_liveness;
     // 同一个 logical turn 的下一个 attempt 就位。状态不符时把 attempt 交回
     // drop guard 结算并让调用方走「透明重试失败」分支，不静默丢弃一条已经写了
     // pending usage 行、占着 candidate 和 pool key lease 的 attempt。

@@ -47,6 +47,9 @@ pub(crate) const RELAY_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 /// releasing the upstream.
 pub(crate) const TEARDOWN_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The gateway is ending an otherwise healthy session (lifetime, idle limit,
+/// or an unhealthy peer between turns). Clients reconnect for the next turn.
+pub(crate) const CLOSE_GOING_AWAY: u16 = 1001;
 pub(crate) const CLOSE_POLICY_VIOLATION: u16 = 1008;
 pub(crate) const CLOSE_INTERNAL_ERROR: u16 = 1011;
 pub(crate) const CLOSE_TRY_AGAIN: u16 = 1013;

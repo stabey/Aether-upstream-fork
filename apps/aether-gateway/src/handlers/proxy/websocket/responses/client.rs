@@ -50,7 +50,8 @@ use crate::handlers::proxy::websocket::session::{CLOSE_INTERNAL_ERROR, WEBSOCKET
 use crate::handlers::proxy::websocket::transport::{
     close_client_socket, close_upstream_socket, send_client_message, send_gateway_error,
     send_gateway_error_with_status, send_gateway_error_with_stream_id,
-    send_responses_websocket_error_with_param, send_upstream_message,
+    send_responses_websocket_error, send_responses_websocket_error_with_param,
+    send_upstream_message,
 };
 use crate::plan_usage_policy::PlanUsagePolicySnapshot;
 use crate::privacy::RedactionSession;
@@ -275,6 +276,16 @@ pub(super) async fn forward_client_message(
             if client_event["type"] == "response.interrupt" {
                 return forward_interrupt(bound, client_socket, client_event).await;
             }
+            if bound.draining {
+                // The connection reached its lifetime with a turn in flight.
+                // Refuse new turns with the provider's own limit error: Codex
+                // and OMP both answer it by opening a new socket and sending
+                // this turn there, without falling back to HTTP.
+                send_connection_limit_reached(client_socket, &state.responses_websocket_lifecycle)
+                    .await;
+                return RelayDisposition::Continue;
+            }
+
             if !bound.turn_state.accepts_new_response_create() {
                 send_gateway_error(
                     client_socket,
@@ -597,11 +608,9 @@ pub(super) async fn forward_client_message(
             close_client_socket(client_socket, CLOSE_UNSUPPORTED_DATA, "unsupported_data").await;
             RelayDisposition::Close
         }
-        AxumWsMessage::Ping(data) => send_client_message(client_socket, AxumWsMessage::Pong(data))
-            .await
-            .map(|()| RelayDisposition::Continue)
-            .unwrap_or(RelayDisposition::Close),
-        AxumWsMessage::Pong(_) => RelayDisposition::Continue,
+        // tungstenite queues the Pong for a client Ping itself and flushes it
+        // on the next read, which the relay loop always has pending.
+        AxumWsMessage::Ping(_) | AxumWsMessage::Pong(_) => RelayDisposition::Continue,
         AxumWsMessage::Close(_) => {
             if let Some(upstream) = bound.upstream.as_mut() {
                 // Do not forward an untrusted client close reason across the
@@ -1285,6 +1294,7 @@ async fn forward_replanned_response_create(
     bound.body_normalization = replacement.body_normalization;
     bound.responses_lite_static_config = replacement.responses_lite_static_config;
     bound.binding_identity = replacement.binding_identity;
+    bound.upstream_liveness = replacement.upstream_liveness;
     bound.turn_state.begin(
         LogicalTurn::new(client_event, turn_index, logical_turn_id)
             .with_codex_fingerprint_context(codex_fingerprint_context)
@@ -1334,6 +1344,32 @@ pub(super) async fn consume_response_create_rate_limit(
         FrontdoorUserRpmOutcome::Allowed | FrontdoorUserRpmOutcome::NotApplicable => Ok(true),
     }
 }
+
+/// The provider's message for its own 60 minute limit, which agent clients
+/// match on. Only the duration differs when the operator configured another
+/// lifetime.
+fn connection_limit_reached_message(config: &crate::ResponsesWebSocketLifecycleConfig) -> String {
+    let minutes = config.max_connection_duration().as_secs().div_ceil(60);
+    format!(
+        "Responses websocket connection limit reached ({minutes} minutes). Create a new websocket connection to continue."
+    )
+}
+
+async fn send_connection_limit_reached(
+    client_socket: &mut WebSocket,
+    config: &crate::ResponsesWebSocketLifecycleConfig,
+) {
+    send_responses_websocket_error(
+        client_socket,
+        400,
+        "invalid_request_error",
+        CONNECTION_LIMIT_REACHED_CODE,
+        &connection_limit_reached_message(config),
+    )
+    .await;
+}
+
+pub(super) const CONNECTION_LIMIT_REACHED_CODE: &str = "websocket_connection_limit_reached";
 
 #[cfg(test)]
 mod tests {

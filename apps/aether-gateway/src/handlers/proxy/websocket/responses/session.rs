@@ -16,7 +16,9 @@ use uuid::Uuid;
 use super::adapter::resolve_responses_websocket_adapter;
 use super::binding::UpstreamBindingIdentity;
 use super::client::consume_response_create_rate_limit;
-use super::connection::{relay_bound_connection, wait_for_connection_permit_loss};
+use super::connection::{
+    relay_bound_connection, wait_for_connection_permit_loss, ResponsesConnectionLifetime,
+};
 use super::continuation::{
     ResponsesWebSocketContinuationRecord, ResponsesWebSocketContinuationRegistry,
 };
@@ -55,7 +57,7 @@ use crate::handlers::proxy::websocket::ingress::{
     WebSocketConnectionLog, WebSocketConnectionLogSpec, WebSocketRequestContext,
 };
 use crate::handlers::proxy::websocket::session::{
-    CLOSE_INTERNAL_ERROR, CLOSE_POLICY_VIOLATION, CLOSE_TRY_AGAIN,
+    CLOSE_GOING_AWAY, CLOSE_INTERNAL_ERROR, CLOSE_POLICY_VIOLATION, CLOSE_TRY_AGAIN,
     RESPONSES_WEBSOCKET_SESSION_LIMITS, WEBSOCKET_LOG_TRANSPORT,
 };
 use crate::handlers::proxy::websocket::transport::{
@@ -64,9 +66,13 @@ use crate::handlers::proxy::websocket::transport::{
 };
 use crate::privacy::RedactionSession;
 use crate::AppState;
+use aether_contracts::MAX_EXECUTION_REQUEST_TIMEOUT_MS;
 
 const RESPONSES_WEBSOCKET_LOG_TARGET: &str = "aether_gateway::handlers::proxy::responses_ws";
 const CONTINUATION_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+/// Margin past the drained turn's own terminal deadline before the relay is
+/// stopped from outside.
+const RELAY_HARD_STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
 const RESPONSES_CONNECTION_LOG_SPEC: WebSocketConnectionLogSpec = WebSocketConnectionLogSpec {
     opened_event_name: "responses_websocket_connection_opened",
     closed_event_name: "responses_websocket_connection_closed",
@@ -331,10 +337,22 @@ pub(super) async fn run_responses_websocket(
     mut context: WebSocketRequestContext,
 ) {
     let upgraded_at = std::time::Instant::now();
+    let lifecycle = state.responses_websocket_lifecycle;
     // The public connection limit starts when the HTTP Upgrade hands us the
     // socket, not after provider planning and its upstream handshake finish.
-    let connection_deadline =
-        tokio::time::Instant::now() + RESPONSES_WEBSOCKET_SESSION_LIMITS.max_connection_duration;
+    let connection_deadline = upgraded_at + lifecycle.max_connection_duration();
+    let lifetime = ResponsesConnectionLifetime {
+        connection_deadline,
+        config: lifecycle,
+    };
+    // The relay drains at the lifetime itself and closes after the turn in
+    // flight, which its own terminal deadline bounds. This later stop only
+    // guards against a relay that stopped making progress.
+    let relay_hard_stop = connection_deadline
+        + std::time::Duration::from_millis(MAX_EXECUTION_REQUEST_TIMEOUT_MS)
+        + RELAY_HARD_STOP_GRACE;
+    let connection_deadline = tokio::time::Instant::from_std(connection_deadline);
+    let relay_hard_stop = tokio::time::Instant::from_std(relay_hard_stop);
     let connection_permit = context.websocket_connection_permit.take();
     let connection_log = WebSocketConnectionLog::new(&context, RESPONSES_CONNECTION_LOG_SPEC);
     connection_log.log_opened();
@@ -360,8 +378,8 @@ pub(super) async fn run_responses_websocket(
     };
 
     let relay_result = supervise_responses_websocket_phase(
-        relay_bound_connection(&mut client_socket, &mut bound, &state, &context),
-        connection_deadline,
+        relay_bound_connection(&mut client_socket, &mut bound, &state, &context, lifetime),
+        relay_hard_stop,
         connection_permit.as_ref(),
     )
     .await;
@@ -1127,12 +1145,12 @@ async fn close_terminated_bootstrap(
             );
             send_gateway_error_with_status(
                 client_socket,
-                503,
+                400,
                 "websocket_connection_limit_reached",
-                "WebSocket connection duration limit reached; reconnect to continue",
+                "Responses websocket connection limit reached. Create a new websocket connection to continue.",
             )
             .await;
-            close_client_socket(client_socket, CLOSE_TRY_AGAIN, "connection_limit_reached").await;
+            close_client_socket(client_socket, CLOSE_GOING_AWAY, "connection_limit_reached").await;
         }
         ConnectionTermination::ConnectionAdmissionLost => {
             let policy = fatal_relay_policy(FatalRelaySignal::ConnectionAdmissionLost);
@@ -1173,12 +1191,12 @@ async fn close_terminated_relay(
             );
             send_gateway_error_with_status(
                 client_socket,
-                503,
+                400,
                 "websocket_connection_limit_reached",
-                "WebSocket connection duration limit reached; reconnect to continue",
+                "Responses websocket connection limit reached. Create a new websocket connection to continue.",
             )
             .await;
-            close_client_socket(client_socket, CLOSE_TRY_AGAIN, "connection_limit_reached").await;
+            close_client_socket(client_socket, CLOSE_GOING_AWAY, "connection_limit_reached").await;
         }
         ConnectionTermination::ConnectionAdmissionLost => {
             let policy = fatal_relay_policy(FatalRelaySignal::ConnectionAdmissionLost);
@@ -2345,6 +2363,8 @@ mod tests {
             pending_adapter_observation: None,
             exhausted_exclusions: ExhaustedResponsesWebSocketExclusions::default(),
             pending_turn_finalization: None,
+            upstream_liveness: super::super::state::UpstreamLiveness::new(std::time::Instant::now()),
+            draining: false,
             redaction_restorer: ResponsesWebSocketRedactionRestorer::default(),
         }
     }

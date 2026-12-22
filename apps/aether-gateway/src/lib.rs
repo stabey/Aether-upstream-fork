@@ -75,6 +75,7 @@ mod request_candidate_queue;
 mod request_candidate_runtime;
 mod request_diagnostics;
 mod request_lifecycle;
+mod responses_websocket_config;
 mod roles;
 mod router;
 mod routing;
@@ -126,6 +127,15 @@ pub use self::frontdoor_loop_guard::set_gateway_frontdoor_app_port;
 pub use self::middleware::strip_cf_headers_middleware;
 pub use self::rate_limit::FrontdoorUserRpmConfig;
 pub(crate) use self::rate_limit::FrontdoorUserRpmOutcome;
+pub use self::responses_websocket_config::{
+    ResponsesWebSocketLifecycleConfig, ResponsesWebSocketLifecycleSecs,
+    DEFAULT_RESPONSES_WEBSOCKET_CLIENT_PING_INTERVAL_SECS,
+    DEFAULT_RESPONSES_WEBSOCKET_CLIENT_PONG_TIMEOUT_SECS,
+    DEFAULT_RESPONSES_WEBSOCKET_IDLE_TIMEOUT_SECS, DEFAULT_RESPONSES_WEBSOCKET_MAX_CONNECTION_SECS,
+    DEFAULT_RESPONSES_WEBSOCKET_UPSTREAM_MAX_AGE_SECS,
+    DEFAULT_RESPONSES_WEBSOCKET_UPSTREAM_PING_INTERVAL_SECS,
+    DEFAULT_RESPONSES_WEBSOCKET_UPSTREAM_PONG_TIMEOUT_SECS,
+};
 pub use self::router::{attach_static_frontend, build_router, build_router_with_state, serve_tcp};
 pub(crate) use self::state::{
     AdminBillingCollectorRecord, AdminBillingCollectorWriteInput, AdminBillingRuleRecord,

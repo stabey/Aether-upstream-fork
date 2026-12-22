@@ -398,6 +398,7 @@ impl AppState {
             http_connection_budget: None,
             request_gate: None,
             websocket_connection_gate: None,
+            responses_websocket_lifecycle: crate::ResponsesWebSocketLifecycleConfig::default(),
             auth_snapshot_load_gate: frontdoor_runtime_guards
                 .auth_snapshot_load_gate_limit
                 .map(|limit| Arc::new(ConcurrencyGate::new("gateway_auth_snapshot_load", limit))),
@@ -688,6 +689,14 @@ impl AppState {
             "gateway_websocket_connections",
             limit.max(1),
         )));
+        self
+    }
+
+    pub fn with_responses_websocket_lifecycle(
+        mut self,
+        config: crate::ResponsesWebSocketLifecycleConfig,
+    ) -> Self {
+        self.responses_websocket_lifecycle = config;
         self
     }
 

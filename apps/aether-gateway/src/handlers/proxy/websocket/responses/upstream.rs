@@ -12,6 +12,7 @@ use super::redaction::ResponsesWebSocketRedactionRestorer;
 use super::request::{planned_request_uses_codex_responses_lite, planned_response_create_event};
 use super::state::{
     BoundResponsesConnection, ContinuationResponseIds, ExhaustedResponsesWebSocketExclusions,
+    UpstreamLiveness,
 };
 use super::turn::UpstreamRequestState;
 use super::turn_state::ResponsesTurnState;
@@ -194,6 +195,8 @@ where
         pending_adapter_observation: None,
         exhausted_exclusions: ExhaustedResponsesWebSocketExclusions::default(),
         pending_turn_finalization: None,
+        upstream_liveness: UpstreamLiveness::new(std::time::Instant::now()),
+        draining: false,
     })
 }
 
